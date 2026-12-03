@@ -1,6 +1,6 @@
-# Installs the helper for the YouTube yt-dlp Download userscript.
+# Installs the helper for the yt-dlp Download userscripts (YouTube, Facebook).
 #
-#   irm https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/youtube-yt-dlp-download/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/_shared/yt-dlp-handler/install.ps1 | iex
 #
 # - Installs yt-dlp, Deno and FFmpeg with winget if they're missing.
 # - Puts ytdlp-handler.ps1 in %LOCALAPPDATA%\yt-dlp-handler. Run from a copy
@@ -13,8 +13,11 @@
 
 & {
     $ErrorActionPreference = 'Stop'
-    $handlerSource = 'https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/youtube-yt-dlp-download/ytdlp-handler.ps1'
-    $userscriptUrl = 'https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/youtube-yt-dlp-download/youtube-yt-dlp-download.user.js'
+    $handlerSource = 'https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/_shared/yt-dlp-handler/ytdlp-handler.ps1'
+    $userscriptUrls = @(
+        'https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/youtube-yt-dlp-download/youtube-yt-dlp-download.user.js'
+        'https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/facebook-yt-dlp-download/facebook-yt-dlp-download.user.js'
+    )
     $installDir = Join-Path $env:LOCALAPPDATA 'yt-dlp-handler'
     $handler = Join-Path $installDir 'ytdlp-handler.ps1'
     $key = 'HKCU:\Software\Classes\ytdlp'
@@ -93,5 +96,6 @@
 
     Write-Host ''
     Write-Host "Installed. ytdlp: links now run $handler" -ForegroundColor Green
-    Write-Host "Next, install the userscript: $userscriptUrl"
+    Write-Host 'Next, install the userscripts you want:'
+    $userscriptUrls | ForEach-Object { Write-Host "  $_" }
 }
