@@ -8,27 +8,29 @@ Open [youtube-declutter.user.js](https://raw.githubusercontent.com/jcackowski/to
 
 ## Settings
 
-Each feature can be turned off in the `CONFIG` object at the top of the script.
+Turn each feature on or off from the script manager's toolbar menu on a YouTube tab. ✅ means on. All are on by default. Changes apply straight away, without a reload, and carry over to other tabs. The menu is the shared [settings.js](../_shared/settings.js), which the userscript loads with `@require` from a tagged release.
 
-| Setting | What it does |
+| Menu entry | What it does |
 |---|---|
-| `hideHomeAndShortsSection` | Hides the sidebar section with Home and Shorts. |
-| `hideMoreFromYouTubeSection` | Hides Premium, YouTube TV, YouTube Music, YouTube Kids and Labs. |
-| `hideExploreSection` | Hides Music, Movies & TV, Live and the rest of Explore. |
-| `hideReportHistorySection` | Hides the section with Report history. |
-| `youSectionKeep` | Links to keep in the **You** section (default: History only). Everything else there, including **Show more**, is hidden. `null` leaves the section alone. |
-| `expandSubscriptions` | Opens the full subscriptions list in the sidebar. **Show less** still collapses it. |
-| `hideSidebarFooter` | Hides the footer links under the sidebar. |
-| `hideFilterChips` | Hides the topic chips above the home feed. |
-| `hideCreateButton` | Hides the **Create** button in the top bar. |
-| `hideChannelBanner` | Hides the banner image on channel pages. The channel's name, avatar and Subscribe button stay. |
-| `hidePlayablesShelf` | Hides the mini-game shelf in the home feed. |
-| `hideEngagementPanelScrim` | Stops the page dimming behind side panels on the watch page. |
-| `redirectShorts` | Opens Shorts at `/watch?v=<id>` in the normal player. |
+| Hide Home and Shorts in the sidebar | Hides the sidebar section with Home and Shorts. |
+| Hide More from YouTube in the sidebar | Hides Premium, YouTube TV, YouTube Music, YouTube Kids and Labs. |
+| Hide Explore in the sidebar | Hides Music, Movies & TV, Live and the rest of Explore. |
+| Hide Report history in the sidebar | Hides the section with Report history. |
+| Trim the You section to History | Hides everything in the **You** section, including **Show more**, except the links in `youSectionKeep`. |
+| Expand the subscriptions list | Opens the full subscriptions list in the sidebar. **Show less** still collapses it. |
+| Hide the sidebar footer | Hides the footer links under the sidebar. |
+| Hide topic chips above the home feed | Hides the topic chips above the home feed. |
+| Hide the Create button | Hides the **Create** button in the top bar. |
+| Hide channel banners | Hides the banner image on channel pages. The channel's name, avatar and Subscribe button stay. |
+| Hide the Playables shelf | Hides the mini-game shelf in the home feed. |
+| Stop dimming behind side panels | Stops the page dimming behind side panels on the watch page. |
+| Open Shorts in the normal player | Opens Shorts at `/watch?v=<id>` in the normal player. |
+
+The `CONFIG` object at the top of the script holds `youSectionKeep`, the links kept in the **You** section when trimming is on (default: History only).
 
 ## Notes
 
 - Sidebar sections are matched by a link inside them, not by their position, so they stay hidden if YouTube reorders the sidebar.
-- **Show more** under Subscriptions is clicked once when the sidebar first appears. If you collapse the list, it stays collapsed until the next full page load.
+- **Show more** under Subscriptions is clicked once when the sidebar first appears, and again when the setting is turned on. If you collapse the list, it stays collapsed until the next full page load. Turning the setting off doesn't collapse it.
 - The Create button is matched by its `Create` label, so it only hides when YouTube is set to English.
 - Shorts are switched to the watch page without reloading. A Short opened directly shows the Shorts player for a moment first. Going Back onto a Shorts page leaves it in the Shorts player.
