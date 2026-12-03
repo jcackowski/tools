@@ -1,6 +1,6 @@
 # Facebook Ad Hider
 
-Collapses sponsored posts in the Facebook feed to a thin "Ad hidden — Advertiser" bar. Click the bar to show the post, and click it again to collapse it.
+Collapses sponsored posts, and posts from Pages and people you don't follow, in the Facebook feed to a thin bar such as "Ad — Advertiser (click to show)" or "Not followed — Page (click to show)". Click the bar to show the post, and click it again to collapse it.
 
 ## Install
 
@@ -8,19 +8,29 @@ Open [facebook-ad-hider.user.js](https://raw.githubusercontent.com/jcackowski/to
 
 ## Settings
 
-Set in the `CONFIG` object at the top of the script.
+Turn each category on or off from the script manager's toolbar menu on a Facebook tab. ✅ means on. Changes apply straight away, without a reload, and carry over to other tabs. The menu is the shared [settings.js](../_shared/settings.js), which the userscript loads with `@require` from a tagged release.
+
+| Menu entry | What it does |
+|---|---|
+| Hide ads | Collapses posts labelled "Ad" or "Sponsored". On by default. |
+| Hide posts from Pages you don't follow | Collapses posts with a **Follow** button next to the author's name. On by default. |
+
+The `CONFIG` object at the top of the script holds the rest:
 
 | Setting | What it does |
 |---|---|
-| `labels` | Byline words that mark a post as an ad (default: `Ad`, `Sponsored`). Add the words your Facebook language uses. |
-| `logUnlabelledOutboundPosts` | Logs posts that have an outbound `l.facebook.com/l.php` link but no ad label to the console. |
+| `adLabels` | Byline words that mark a post as an ad (default: `Ad`, `Sponsored`). Add the words your Facebook language uses. |
+| `followLabels` | Button text that marks a post from a Page or person you don't follow (default: `Follow`). |
+| `logUnlabelledOutboundPosts` | Logs posts that have an outbound `l.facebook.com/l.php` link but are neither an ad nor unfollowed to the console. |
 
-## How it detects ads
+## How it detects posts
 
-Facebook draws the "Ad" / "Sponsored" byline as an SVG `<use>` that points through a chain of about a dozen more `<use>` references to a `<text>` element in a hidden SVG store. Organic posts' bylines resolve the same way to their timestamp. The script follows each chain in a post's links to its text and collapses the post when that text is an ad label. It doesn't depend on Facebook's class names or SVG ids.
+- **Ads:** Facebook draws the "Ad" / "Sponsored" byline as an SVG `<use>` that points through a chain of about a dozen more `<use>` references to a `<text>` element in a hidden SVG store. Organic posts' bylines resolve the same way to their timestamp. The script follows each chain in a post's links to its text and collapses the post when that text is an ad label. It doesn't depend on Facebook's class names or SVG ids.
+- **Not followed:** suggested posts from Pages and people you don't follow have a **Follow** button inside the post's heading, next to the name. Ads, friends' posts and Pages you follow don't.
 
 ## Notes
 
 - Only the main feed is covered. Right-column sponsored boxes, Marketplace and Reels are not.
-- Every ad seen so far also had an outbound `l.facebook.com/l.php` link. If console lines from `logUnlabelledOutboundPosts` start appearing for posts that are ads, Facebook has changed how it draws the label.
+- Posts suggested from groups you haven't joined are only collapsed if they show a **Follow** button.
+- Most ads also have an outbound `l.facebook.com/l.php` link. If console lines from `logUnlabelledOutboundPosts` start appearing for posts that are ads, Facebook has changed how it draws the label.
 - Posts are collapsed with an attribute and CSS rather than removed, so Facebook's feed keeps scrolling normally.
