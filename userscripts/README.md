@@ -9,7 +9,7 @@ Scripts that add features to websites or fix things on them. Each one has its ow
 | [Kroger Improvements](kroger-improvements/) | kroger.com | Speeds up the site by stopping analytics, survey and monitoring scripts, and hides sponsored ads and products. |
 | [Reddit Video Downloader](reddit-video-downloader/) | reddit.com | One-click download of Reddit-hosted videos, with sound, on old and new Reddit. |
 | [YouTube Declutter](youtube-declutter/) | youtube.com | Hides unused sidebar sections, banners and shelves, expands the subscriptions list, and opens Shorts in the normal player. |
-| [YouTube yt-dlp Download](youtube-yt-dlp-download/) | youtube.com | Adds a download button under videos that hands the video to yt-dlp on your PC. Windows only. |
+| [YouTube yt-dlp Download](youtube-yt-dlp-download/) | youtube.com | Adds Download with yt-dlp to the right-click menu on videos, handing the video to yt-dlp on your PC. Windows only. |
 
 ## Install
 

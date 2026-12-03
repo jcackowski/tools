@@ -1,23 +1,27 @@
 /*
- * context-menu.js 1.0.0
+ * context-menu.js 1.1.0
  * Shared right-click menu for the userscripts in github.com/jcackowski/tools. MIT license.
  *
  * Load it with @require pointing at a tagged release, for example
- *   https://raw.githubusercontent.com/jcackowski/tools/context-menu-v1.0.0/userscripts/_shared/context-menu.js#sha256=<hex>
+ *   https://raw.githubusercontent.com/jcackowski/tools/context-menu-v1.1.0/userscripts/_shared/context-menu.js#sha256=<hex>
  * then take a reference straight away, before another script on the page can
  * replace the global with a different version:
  *   const contextMenu = globalThis.jcContextMenu;
  *
- * contextMenu.attach({ label, resolve, items, theme })
+ * contextMenu.attach({ label, resolve, items, theme, hint })
  *   Shows this menu instead of the browser's on right-click wherever resolve
- *   finds something. Right-clicking again while it is open (or pressing the
- *   menu key again) closes it and lets the browser's own menu open.
+ *   finds something. Right-clicking again outside it while it is open (or
+ *   pressing the menu key again) closes it and lets the right-click through
+ *   to the page, which opens the browser's menu, or the site's own where it
+ *   has one. A right-click on the menu itself is ignored.
  *   - label    accessible name of the menu, e.g. 'Video' (required)
  *   - resolve  (contextmenu event) => context, or null to leave the browser's
  *              menu alone. Called on every right-click. (required)
  *   - items    [{ label, onSelect(context) }] (required)
  *   - theme    'light' (default), 'dark', or a function returning one; a
  *              function is called each time the menu opens
+ *   - hint     line shown under the items, default 'Right-click again for
+ *              the browser menu.'; change it where the site has its own menu
  *   Returns a function that detaches the menu again.
  *
  * Keyboard (WAI-ARIA APG menu pattern): the first item is focused on open;
@@ -31,11 +35,11 @@
 (() => {
     'use strict';
 
-    const VERSION = '1.0.0';
+    const VERSION = '1.1.0';
     const PREFIX = 'jcm';
     const ROOT = `div.${PREFIX}-root.${PREFIX}-root:not(#${PREFIX}-a):not(#${PREFIX}-b)`;
     const STYLE_ID = `${PREFIX}-style-${VERSION}`;
-    const HINT = 'Right-click again for the browser menu.';
+    const DEFAULT_HINT = 'Right-click again for the browser menu.';
     const EDGE = 8;
 
     // The :not(#id) parts add ID-level specificity, so page styles can't
@@ -179,7 +183,7 @@
         const hint = document.createElement('p');
         hint.id = `${id}-hint`;
         hint.className = `${PREFIX}-hint`;
-        hint.textContent = HINT;
+        hint.textContent = menuConfig.hint;
 
         root.append(menu, hint);
         root.addEventListener('focusout', (focusEvent) => {
@@ -201,6 +205,13 @@
             return;
         }
         if (open) {
+            // A mouse right-click on the menu itself is ignored; anywhere
+            // else, or from the keyboard, it goes through to the page.
+            const onMenu = event.target instanceof Node && open.root.contains(event.target);
+            if (onMenu && event.button === 2 && (event.clientX !== 0 || event.clientY !== 0)) {
+                event.preventDefault();
+                return;
+            }
             close();
             return;
         }
@@ -267,8 +278,8 @@
     window.addEventListener('resize', () => close({ restoreFocus: false }));
     window.addEventListener('blur', () => close({ restoreFocus: false }));
 
-    const attach = ({ label, resolve, items, theme = 'light' }) => {
-        const menuConfig = { label, resolve, items, theme };
+    const attach = ({ label, resolve, items, theme = 'light', hint = DEFAULT_HINT }) => {
+        const menuConfig = { label, resolve, items, theme, hint };
         menus.push(menuConfig);
         return () => {
             const index = menus.indexOf(menuConfig);
