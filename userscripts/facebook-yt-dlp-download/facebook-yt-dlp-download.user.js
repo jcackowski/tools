@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Facebook yt-dlp Download
 // @namespace    github.com/jcackowski/tools
-// @version      0.2.0
+// @version      0.2.1
 // @description  Right-click a Facebook video to hand it to yt-dlp on your computer.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -11,7 +11,7 @@
 // @match        https://www.facebook.com/*
 // @grant        none
 // @require      https://raw.githubusercontent.com/jcackowski/tools/notifications-v1.0.0/userscripts/_shared/notifications.js#sha256=b36f0c3f5c345de737fa7d1f6a6151c889c8bb81e43fac3302a194d0eff59029
-// @require      https://raw.githubusercontent.com/jcackowski/tools/context-menu-v1.0.0/userscripts/_shared/context-menu.js#sha256=87994e3ff0270d1840e41ee749ef053fe58418dbb78f81cfa07561df107c9cd5
+// @require      https://raw.githubusercontent.com/jcackowski/tools/context-menu-v1.1.0/userscripts/_shared/context-menu.js#sha256=76ba5d6656c5348c366808442486c45cbadee66e1e9dae0229da51ad23387b4c
 // @downloadURL  https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/facebook-yt-dlp-download/facebook-yt-dlp-download.user.js
 // @updateURL    https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/facebook-yt-dlp-download/facebook-yt-dlp-download.user.js
 // ==/UserScript==

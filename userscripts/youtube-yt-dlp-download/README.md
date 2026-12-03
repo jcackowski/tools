@@ -1,6 +1,8 @@
 # YouTube yt-dlp Download
 
-Makes YouTube's own **Download** download the video on your PC with [yt-dlp](https://github.com/yt-dlp/yt-dlp): MP4, up to 1080p, saved to `Downloads\yt-dlp`. This covers Download in the ⋯ menu under a video, in a thumbnail's ⋮ menu, and the Download button in the row under a video. That row always has a Download button: YouTube's own when it has one, otherwise a copy of its Share button turned into Download.
+Right-click a YouTube video and choose **Download with yt-dlp** to download it on your PC with [yt-dlp](https://github.com/yt-dlp/yt-dlp): MP4, up to 1080p, saved to `Downloads\yt-dlp`. This works on the video player (watch pages and Shorts) and on any video thumbnail or title link. The script doesn't change YouTube's page.
+
+On the player, right-click again for YouTube's own player menu (Loop, Copy video URL, Stats for nerds…), and once more for the browser's. On a thumbnail, right-click again for the browser's menu. The menu works from the keyboard too: the menu key or Shift+F10 opens it, arrow keys move, Enter chooses and Escape closes. It's the shared [context-menu.js](../_shared/context-menu.js), which the userscript loads with `@require` from a tagged release.
 
 Windows only. YouTube doesn't offer full-quality downloads a browser can save directly, so the script hands the video to yt-dlp through a small helper.
 
@@ -20,7 +22,7 @@ The first download asks to open **yt-dlp**. You can allow it permanently for you
 - Downloads run in the background, with no window. Each video gets one Windows notification with a progress bar that turns into **Saved** when done. Clicking the Saved pop-up shows the file in File Explorer. This doesn't work from the notification centre, a Windows limitation for scripts like this.
 - A video that's already in `Downloads\yt-dlp` (matched by the `[video ID]` at the end of its file name) isn't downloaded again; you get an **Already downloaded** notification instead.
 - When a download fails, the notification says why, and clicking it opens a log with yt-dlp's full output. Logs are kept only for failures, in `%LOCALAPPDATA%\yt-dlp-handler\logs` (the newest 20).
-- Videos clicked while one is downloading are queued (up to 20). Repeat clicks are ignored.
+- Videos sent while one is downloading are queued (up to 20). Sending the same video again is ignored.
 - Keep yt-dlp current with `yt-dlp -U` or `winget upgrade yt-dlp.yt-dlp`. YouTube changes often break older versions.
 
 ## Security
