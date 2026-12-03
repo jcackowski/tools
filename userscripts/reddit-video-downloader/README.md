@@ -16,6 +16,8 @@ Open [reddit-video-downloader.user.js](https://raw.githubusercontent.com/jcackow
 
 ## How it works
 
-Reddit stores video and audio as separate streams, but its new layout also lists ready-made MP4s with both. The script reads that list (fetching the post's new-layout page when you're on the old layout) and downloads the highest-quality MP4. Some posts have no ready-made MP4; those fail with "no downloadable MP4 for this post".
+Reddit stores video and audio as separate streams, but its new layout also lists ready-made MP4s with both. The script reads that list (fetching the post's new-layout page when you're on the old layout) and downloads the highest-quality MP4.
+
+Reddit only makes ready-made MP4s for videos up to about 2 minutes. For longer ones, the script downloads the best separate video and audio streams and combines them into one MP4 in the browser, without re-encoding. If that fails, the notification says so and why.
 
 Only v.redd.it videos are supported, not YouTube, Imgur or other embeds.
