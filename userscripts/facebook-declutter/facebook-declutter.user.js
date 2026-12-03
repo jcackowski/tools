@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Facebook Ad Hider
+// @name         Facebook Declutter
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.0
+// @version      0.4.0
 // @description  Collapses sponsored posts and posts from Pages you don't follow in the Facebook feed to a thin bar you can click to show the post.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -16,8 +16,8 @@
 // @grant        GM_addValueChangeListener
 // @require      https://raw.githubusercontent.com/jcackowski/tools/settings-v1.0.0/userscripts/_shared/settings.js#sha256=6c05627aec6c4d1547713eec68cbd9ef093b7311a3c2a89abc5bc8a1a2e53ecd
 // @run-at       document-start
-// @downloadURL  https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/facebook-ad-hider/facebook-ad-hider.user.js
-// @updateURL    https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/facebook-ad-hider/facebook-ad-hider.user.js
+// @downloadURL  https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/facebook-declutter/facebook-declutter.user.js
+// @updateURL    https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/facebook-declutter/facebook-declutter.user.js
 // ==/UserScript==
 
 /*
@@ -73,7 +73,7 @@
     const AD_LABELS = new Set(CONFIG.adLabels.map((l) => l.toLowerCase()));
     const FOLLOW_LABELS = new Set(CONFIG.followLabels.map((l) => l.toLowerCase()));
     const POST = '[aria-posinset]';
-    const ATTR = 'data-fbah';
+    const ATTR = 'data-fbdc';
     const MAX_CHAIN = 40;
     const LOG_DELAY_MS = 3000;
     const KINDS = {
@@ -176,7 +176,7 @@
             // The label's SVG often lands a moment after the link does.
             setTimeout(() => {
                 if (post.isConnected && !kindOf(post)) {
-                    console.info('[Facebook Ad Hider] Post with an outbound link but no ad label:', post);
+                    console.info('[Facebook Declutter] Post with an outbound link but no ad label:', post);
                 }
             }, LOG_DELAY_MS);
         }
