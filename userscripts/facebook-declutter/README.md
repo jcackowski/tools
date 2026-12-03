@@ -1,10 +1,10 @@
-# Facebook Ad Hider
+# Facebook Declutter
 
 Collapses sponsored posts, and posts from Pages and people you don't follow, in the Facebook feed to a thin bar such as "Ad — Advertiser (click to show)" or "Not followed — Page (click to show)". Click the bar to show the post, and click it again to collapse it.
 
 ## Install
 
-Open [facebook-ad-hider.user.js](https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/facebook-ad-hider/facebook-ad-hider.user.js) with [Violentmonkey](https://violentmonkey.github.io/) or [Tampermonkey](https://www.tampermonkey.net/) installed.
+Open [facebook-declutter.user.js](https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/facebook-declutter/facebook-declutter.user.js) with [Violentmonkey](https://violentmonkey.github.io/) or [Tampermonkey](https://www.tampermonkey.net/) installed.
 
 ## Settings
 
