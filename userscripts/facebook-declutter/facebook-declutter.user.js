@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Facebook Declutter
 // @namespace    github.com/jcackowski/tools
-// @version      0.4.0
+// @version      0.5.0
 // @description  Collapses sponsored posts and posts from Pages you don't follow in the Facebook feed to a thin bar you can click to show the post.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -41,7 +41,8 @@
  *   post; clicking it shows or collapses the post again.
  * - Each category is a setting in the script manager's menu
  *   (_shared/settings.js). Turning one off or on re-checks the loaded posts.
- *   A third setting hides the bars too, through an attribute on <html>.
+ *   A bar setting per category hides that category's bars too, through an
+ *   attribute on <html>.
  * - A post with an outbound l.facebook.com/l.php link, no ad label and no
  *   Follow button is logged to the console. Most ads have that link, so these
  *   log lines are the first sign that Facebook has changed how it draws the
@@ -66,9 +67,10 @@
 
     const settings = settingsLib.create({
         hideAds: { label: 'Hide ads', default: true },
+        showAdBars: { label: 'Show bars for hidden ads', default: true },
         hideUnfollowed: { label: "Hide posts from Pages you don't follow", default: true },
-        showBars: { label: 'Show bars for hidden posts', default: true },
-    }, { onChange: (key) => (key === 'showBars' ? applyBars() : recheckAll()) });
+        showUnfollowedBars: { label: 'Show bars for hidden unfollowed posts', default: true },
+    }, { onChange: (key) => (key.endsWith('Bars') ? applyBars() : recheckAll()) });
 
     const AD_LABELS = new Set(CONFIG.adLabels.map((l) => l.toLowerCase()));
     const FOLLOW_LABELS = new Set(CONFIG.followLabels.map((l) => l.toLowerCase()));
@@ -77,8 +79,8 @@
     const MAX_CHAIN = 40;
     const LOG_DELAY_MS = 3000;
     const KINDS = {
-        ad: { setting: 'hideAds', name: 'Ad' },
-        unfollowed: { setting: 'hideUnfollowed', name: 'Not followed' },
+        ad: { setting: 'hideAds', barSetting: 'showAdBars', name: 'Ad' },
+        unfollowed: { setting: 'hideUnfollowed', barSetting: 'showUnfollowedBars', name: 'Not followed' },
     };
 
     const style = document.createElement('style');
@@ -96,14 +98,18 @@
             cursor: pointer;
         }
         [${ATTR}="shown"]::before { margin-bottom: 4px; }
-        :root[${ATTR}-nobars] [${ATTR}="collapsed"]::before { display: none; }
+        ${Object.keys(KINDS).map((kind) =>
+            `:root[${ATTR}-nobars-${kind}] [${ATTR}="collapsed"][${ATTR}-kind="${kind}"]::before { display: none; }`).join('\n')}
     `;
     document.documentElement.appendChild(style);
 
-    // With bars off, a collapsed post has no visible content and takes no
-    // space. Posts already shown keep their bar so they can be collapsed again.
+    // With a kind's bars off, its collapsed posts have no visible content and
+    // take no space. Posts already shown keep their bar so they can be
+    // collapsed again.
     function applyBars() {
-        document.documentElement.toggleAttribute(`${ATTR}-nobars`, !settings.get('showBars'));
+        for (const [kind, { barSetting }] of Object.entries(KINDS)) {
+            document.documentElement.toggleAttribute(`${ATTR}-nobars-${kind}`, !settings.get(barSetting));
+        }
     }
     applyBars();
 
