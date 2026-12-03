@@ -31,4 +31,4 @@ Each feature can be turned off in the `CONFIG` object at the top of the script.
 - Sidebar sections are matched by a link inside them, not by their position, so they stay hidden if YouTube reorders the sidebar.
 - **Show more** under Subscriptions is clicked once when the sidebar first appears. If you collapse the list, it stays collapsed until the next full page load.
 - The Create button is matched by its `Create` label, so it only hides when YouTube is set to English.
-- Redirecting a Short reloads the page.
+- Shorts are switched to the watch page without reloading. A Short opened directly shows the Shorts player for a moment first. Going Back onto a Shorts page leaves it in the Shorts player.
