@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Facebook yt-dlp Download
 // @namespace    github.com/jcackowski/tools
-// @version      0.1.0
-// @description  Alt+right-click a Facebook video to hand it to yt-dlp on your computer.
+// @version      0.2.0
+// @description  Right-click a Facebook video to hand it to yt-dlp on your computer.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
 // @supportURL   https://github.com/jcackowski/tools/issues
@@ -11,29 +11,34 @@
 // @match        https://www.facebook.com/*
 // @grant        none
 // @require      https://raw.githubusercontent.com/jcackowski/tools/notifications-v1.0.0/userscripts/_shared/notifications.js#sha256=b36f0c3f5c345de737fa7d1f6a6151c889c8bb81e43fac3302a194d0eff59029
+// @require      https://raw.githubusercontent.com/jcackowski/tools/context-menu-v1.0.0/userscripts/_shared/context-menu.js#sha256=87994e3ff0270d1840e41ee749ef053fe58418dbb78f81cfa07561df107c9cd5
 // @downloadURL  https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/facebook-yt-dlp-download/facebook-yt-dlp-download.user.js
 // @updateURL    https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/facebook-yt-dlp-download/facebook-yt-dlp-download.user.js
 // ==/UserScript==
 
 /*
  * How it works
- * - Alt+right-click on a video opens a `ytdlp:facebook/<video ID>` link
- *   instead of the browser's menu. Windows passes it to ytdlp-handler.ps1
+ * - Right-clicking a video opens a small menu (_shared/context-menu.js)
+ *   instead of the browser's. Its "Download with yt-dlp" opens a
+ *   `ytdlp:facebook/<video ID>` link. Windows passes it to ytdlp-handler.ps1
  *   (set up by _shared/yt-dlp-handler/install.ps1), which runs yt-dlp in the
  *   background and reports through Windows notifications.
  * - Only the video ID is sent; the handler rebuilds the Facebook URL itself.
  * - Feed posts and Reels wrap each video in an element with a data-video-id
  *   attribute. The video page (/watch/?v=) has none, so a video there is
  *   taken from the page's address.
- * - When no video is found, the browser's menu opens as usual.
+ * - When no video is found, the browser's menu opens as usual. Right-clicking
+ *   again while the menu is open also opens the browser's menu.
  */
 
 (() => {
     'use strict';
 
-    // From _shared/notifications.js (@require). Taken now, before another
-    // script on the page can replace the global with a different version.
+    // From _shared/notifications.js and _shared/context-menu.js (@require).
+    // Taken now, before another script on the page can replace the globals
+    // with different versions.
     const notifications = globalThis.jcNotifications;
+    const contextMenu = globalThis.jcContextMenu;
 
     const VIDEO_ID = /^[0-9]{1,20}$/;
 
@@ -100,15 +105,12 @@
         });
     };
 
-    // Captured on window so it runs before any of Facebook's own handlers.
-    window.addEventListener('contextmenu', (event) => {
-        if (!event.altKey || !(event.target instanceof Element)) return;
-        const id = videoIdAt(event);
-        if (!id) return;
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        sendToYtDlp(id);
-    }, true);
+    contextMenu?.attach({
+        label: 'Video',
+        resolve: videoIdAt,
+        items: [{ label: 'Download with yt-dlp', onSelect: sendToYtDlp }],
+        theme: () => (pageIsDark() ? 'dark' : 'light'),
+    });
 
     // ----------------------------------------------------------------- styles
 
