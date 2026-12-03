@@ -14,6 +14,7 @@ Turn each category on or off from the script manager's toolbar menu on a Faceboo
 |---|---|
 | Hide ads | Collapses posts labelled "Ad" or "Sponsored". On by default. |
 | Hide posts from Pages you don't follow | Collapses posts with a **Follow** button next to the author's name. On by default. |
+| Show bars for hidden posts | Shows the "click to show" bar in place of each hidden post. Turn it off to remove hidden posts from view entirely. On by default. |
 
 The `CONFIG` object at the top of the script holds the rest:
 

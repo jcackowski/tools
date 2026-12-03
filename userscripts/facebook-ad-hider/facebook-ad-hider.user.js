@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Facebook Ad Hider
 // @namespace    github.com/jcackowski/tools
-// @version      0.2.0
+// @version      0.3.0
 // @description  Collapses sponsored posts and posts from Pages you don't follow in the Facebook feed to a thin bar you can click to show the post.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -41,6 +41,7 @@
  *   post; clicking it shows or collapses the post again.
  * - Each category is a setting in the script manager's menu
  *   (_shared/settings.js). Turning one off or on re-checks the loaded posts.
+ *   A third setting hides the bars too, through an attribute on <html>.
  * - A post with an outbound l.facebook.com/l.php link, no ad label and no
  *   Follow button is logged to the console. Most ads have that link, so these
  *   log lines are the first sign that Facebook has changed how it draws the
@@ -66,7 +67,8 @@
     const settings = settingsLib.create({
         hideAds: { label: 'Hide ads', default: true },
         hideUnfollowed: { label: "Hide posts from Pages you don't follow", default: true },
-    }, { onChange: recheckAll });
+        showBars: { label: 'Show bars for hidden posts', default: true },
+    }, { onChange: (key) => (key === 'showBars' ? applyBars() : recheckAll()) });
 
     const AD_LABELS = new Set(CONFIG.adLabels.map((l) => l.toLowerCase()));
     const FOLLOW_LABELS = new Set(CONFIG.followLabels.map((l) => l.toLowerCase()));
@@ -94,8 +96,16 @@
             cursor: pointer;
         }
         [${ATTR}="shown"]::before { margin-bottom: 4px; }
+        :root[${ATTR}-nobars] [${ATTR}="collapsed"]::before { display: none; }
     `;
     document.documentElement.appendChild(style);
+
+    // With bars off, a collapsed post has no visible content and takes no
+    // space. Posts already shown keep their bar so they can be collapsed again.
+    function applyBars() {
+        document.documentElement.toggleAttribute(`${ATTR}-nobars`, !settings.get('showBars'));
+    }
+    applyBars();
 
     const useHref = (el) => el.getAttribute('href') || el.getAttribute('xlink:href');
 
