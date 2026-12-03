@@ -1,15 +1,20 @@
 // ==UserScript==
 // @name         Facebook Ad Hider
 // @namespace    github.com/jcackowski/tools
-// @version      0.1.0
-// @description  Collapses sponsored posts in the Facebook feed to a thin bar you can click to show the post.
+// @version      0.2.0
+// @description  Collapses sponsored posts and posts from Pages you don't follow in the Facebook feed to a thin bar you can click to show the post.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
 // @supportURL   https://github.com/jcackowski/tools/issues
 // @license      MIT
 // @icon         https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/_shared/icon.svg
 // @match        https://www.facebook.com/*
-// @grant        none
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
+// @grant        GM_unregisterMenuCommand
+// @grant        GM_addValueChangeListener
+// @require      https://raw.githubusercontent.com/jcackowski/tools/settings-v1.0.0/userscripts/_shared/settings.js#sha256=6c05627aec6c4d1547713eec68cbd9ef093b7311a3c2a89abc5bc8a1a2e53ecd
 // @run-at       document-start
 // @downloadURL  https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/facebook-ad-hider/facebook-ad-hider.user.js
 // @updateURL    https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/facebook-ad-hider/facebook-ad-hider.user.js
@@ -23,33 +28,56 @@
  *   organic post's byline resolves the same way to its timestamp
  *   ("5 minutes ago"), so the script follows each chain to its text and checks
  *   that text, not the sprite's shape or ids.
+ * - Posts from Pages and people you don't follow have a "Follow" button next
+ *   to the author's name, inside the post's <h4>. Ads, friends and Pages you
+ *   follow don't.
  * - Feed posts are the elements with aria-posinset. Any change inside one
  *   queues it for a check, so labels that render after the post still count,
  *   and a post element Facebook reuses for different content is re-checked.
  *   SVG added outside the posts re-queues them all, because the store a
  *   label points into can arrive after the post.
- * - Ads are collapsed with an attribute and one stylesheet, without adding or
- *   removing nodes in Facebook's own tree. The bar is a ::before on the post;
- *   clicking it shows or collapses the post again.
- * - A post with an outbound l.facebook.com/l.php link but no ad label is
- *   logged to the console. Every ad seen so far has that link, so these log
- *   lines are the first sign that Facebook has changed how it draws the label.
+ * - Posts are collapsed with an attribute and one stylesheet, without adding
+ *   or removing nodes in Facebook's own tree. The bar is a ::before on the
+ *   post; clicking it shows or collapses the post again.
+ * - Each category is a setting in the script manager's menu
+ *   (_shared/settings.js). Turning one off or on re-checks the loaded posts.
+ * - A post with an outbound l.facebook.com/l.php link, no ad label and no
+ *   Follow button is logged to the console. Most ads have that link, so these
+ *   log lines are the first sign that Facebook has changed how it draws the
+ *   label.
  */
 
 (() => {
     'use strict';
 
+    // From _shared/settings.js (@require). Taken now, before another script
+    // on the page can replace the global.
+    const settingsLib = globalThis.jcSettings;
+
     const CONFIG = {
         // Byline words that mark an ad, compared case-insensitively.
-        labels: ['Ad', 'Sponsored'],
+        adLabels: ['Ad', 'Sponsored'],
+        // Button text next to the author's name on posts from Pages and
+        // people you don't follow.
+        followLabels: ['Follow'],
         logUnlabelledOutboundPosts: true,
     };
 
-    const LABELS = new Set(CONFIG.labels.map((l) => l.toLowerCase()));
+    const settings = settingsLib.create({
+        hideAds: { label: 'Hide ads', default: true },
+        hideUnfollowed: { label: "Hide posts from Pages you don't follow", default: true },
+    }, { onChange: recheckAll });
+
+    const AD_LABELS = new Set(CONFIG.adLabels.map((l) => l.toLowerCase()));
+    const FOLLOW_LABELS = new Set(CONFIG.followLabels.map((l) => l.toLowerCase()));
     const POST = '[aria-posinset]';
     const ATTR = 'data-fbah';
     const MAX_CHAIN = 40;
     const LOG_DELAY_MS = 3000;
+    const KINDS = {
+        ad: { setting: 'hideAds', name: 'Ad' },
+        unfollowed: { setting: 'hideUnfollowed', name: 'Not followed' },
+    };
 
     const style = document.createElement('style');
     style.textContent = `
@@ -93,34 +121,59 @@
     function hasAdLabel(post) {
         for (const use of post.querySelectorAll('a use')) {
             const text = resolveUseText(use);
-            if (text && LABELS.has(text.toLowerCase())) return true;
+            if (text && AD_LABELS.has(text.toLowerCase())) return true;
         }
         return false;
+    }
+
+    function hasFollowButton(post) {
+        for (const button of post.querySelectorAll('h4 [role="button"]')) {
+            if (FOLLOW_LABELS.has(button.textContent.trim().toLowerCase())) return true;
+        }
+        return false;
+    }
+
+    const kindOf = (post) => (hasAdLabel(post) ? 'ad' : hasFollowButton(post) ? 'unfollowed' : null);
+
+    function barLabel(kind, name, collapsed) {
+        const who = name ? ` — ${name}` : '';
+        return `${KINDS[kind].name}${who} (click to ${collapsed ? 'show' : 'hide'})`;
+    }
+
+    function unmark(post) {
+        post.removeAttribute(ATTR);
+        post.removeAttribute(`${ATTR}-kind`);
+        post.removeAttribute(`${ATTR}-label`);
     }
 
     const logged = new WeakSet();
 
     function check(post) {
-        const isAd = hasAdLabel(post);
-        const state = post.getAttribute(ATTR);
-        if (isAd && !state) {
+        const kind = kindOf(post);
+        const hide = kind && settings.get(KINDS[kind].setting);
+        if (!hide) {
+            if (post.hasAttribute(ATTR)) unmark(post);
+        } else if (post.getAttribute(`${ATTR}-kind`) !== kind) {
+            // New post, or a reused element that now holds a different kind.
             const name = post.querySelector('h4 a')?.textContent.trim();
-            post.setAttribute(`${ATTR}-label`, `Ad hidden${name ? ` — ${name}` : ''} (click to show)`);
+            post.setAttribute(`${ATTR}-kind`, kind);
+            post.setAttribute(`${ATTR}-label`, barLabel(kind, name, true));
             post.setAttribute(ATTR, 'collapsed');
-        } else if (!isAd && state) {
-            post.removeAttribute(ATTR);
-            post.removeAttribute(`${ATTR}-label`);
         }
-        if (!isAd && CONFIG.logUnlabelledOutboundPosts && !logged.has(post) &&
+        if (!kind && CONFIG.logUnlabelledOutboundPosts && !logged.has(post) &&
             post.querySelector('a[href*="l.facebook.com/l.php"]')) {
             logged.add(post);
             // The label's SVG often lands a moment after the link does.
             setTimeout(() => {
-                if (post.isConnected && !hasAdLabel(post)) {
+                if (post.isConnected && !kindOf(post)) {
                     console.info('[Facebook Ad Hider] Post with an outbound link but no ad label:', post);
                 }
             }, LOG_DELAY_MS);
         }
+    }
+
+    function recheckAll() {
+        for (const post of document.querySelectorAll(POST)) queue(post);
     }
 
     // Clicks on the bar land on the post element itself, since the bar is its
@@ -131,10 +184,9 @@
         event.preventDefault();
         event.stopPropagation();
         const collapse = post.getAttribute(ATTR) === 'shown';
+        const name = post.querySelector('h4 a')?.textContent.trim();
         post.setAttribute(ATTR, collapse ? 'collapsed' : 'shown');
-        post.setAttribute(`${ATTR}-label`, post.getAttribute(`${ATTR}-label`)
-            .replace(/^Ad (hidden|shown)/, collapse ? 'Ad hidden' : 'Ad shown')
-            .replace(/\(click to (show|hide)\)$/, collapse ? '(click to show)' : '(click to hide)'));
+        post.setAttribute(`${ATTR}-label`, barLabel(post.getAttribute(`${ATTR}-kind`), name, collapse));
     }, true);
 
     const pending = new Set();
@@ -168,7 +220,7 @@
                 }
             }
         }
-        // The SVG store a label resolves into can arrive after the post itself.
-        if (svgOutsidePosts) for (const post of document.querySelectorAll(POST)) queue(post);
+        // The SVG store a label points into can arrive after the post itself.
+        if (svgOutsidePosts) recheckAll();
     }).observe(document.documentElement, { childList: true, subtree: true });
 })();
