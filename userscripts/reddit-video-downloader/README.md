@@ -1,6 +1,6 @@
 # Reddit Video Downloader
 
-Right-click a Reddit-hosted (v.redd.it) video and choose **Download video** to save it, with sound, as `subreddit-postId-title.mp4`. The menu appears on the video player and the post title, and on old Reddit also on the thumbnail and the expanded video.
+Right-click a Reddit-hosted (v.redd.it) video and choose **Download video** to save it, with sound, as `subreddit-postId-title.mp4`. The menu appears on the video player and the post title, and on old Reddit also on the thumbnail and the expanded video, including videos expanded by Reddit Enhancement Suite.
 
 Works on old and new Reddit, including www.reddit.com with the old layout (for example with Reddit Enhancement Suite), on post pages and listings.
 
