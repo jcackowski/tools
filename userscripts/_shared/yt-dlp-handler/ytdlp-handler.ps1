@@ -2,9 +2,11 @@
 #
 # Windows passes the whole link as the only argument. A web page can open any
 # ytdlp: link it likes, so the link is never passed to yt-dlp as-is: only a
-# bare video ID is accepted, and the download URL is rebuilt from it.
+# site name and a bare video ID are accepted, and the download URL is rebuilt
+# from them.
 #
 #   ytdlp:youtube/<11-character video ID>
+#   ytdlp:facebook/<numeric video ID>
 #
 # It runs without a window (install.ps1 starts it through conhost --headless)
 # and reports through Windows notifications: one per video, with a progress
@@ -26,7 +28,8 @@ $keepLogs = 20
 $appId = 'jcackowski.ytdlp-handler'
 $pipeName = "ytdlp-handler-$env:USERNAME"
 $maxQueued = 20
-$idPattern = '^[A-Za-z0-9_-]{11}$'
+# A queued video is "<site>/<video ID>", the link without its "ytdlp:".
+$itemPattern = '^(youtube/[A-Za-z0-9_-]{11}|facebook/[0-9]{1,20})\z'
 
 # ------------------------------------------------------------ notifications
 
@@ -145,21 +148,21 @@ function Stop-WithError([string]$summary) {
     exit 1
 }
 
-if ($Link -cnotmatch '^ytdlp:youtube/(?<id>[A-Za-z0-9_-]{11})/?$') {
+$firstItem = $Link -creplace '^ytdlp:(.*?)/?$', '$1'
+if ($Link -cnotlike 'ytdlp:*' -or $firstItem -cnotmatch $itemPattern) {
     $shown = if ($Link.Length -gt 120) { $Link.Substring(0, 120) + '...' } else { $Link }
-    Stop-WithError "Ignored link, not a YouTube video link: $shown"
+    Stop-WithError "Ignored link, not a YouTube or Facebook video link: $shown"
 }
-$videoId = $Matches.id
 
 # ------------------------------------------------- hand off to a busy copy
 
 # Returns the busy copy's reply, or $null if no copy is listening.
-function Send-ToBusyCopy([string]$id) {
+function Send-ToBusyCopy([string]$item) {
     $client = New-Object System.IO.Pipes.NamedPipeClientStream('.', $pipeName, [System.IO.Pipes.PipeDirection]::InOut)
     try {
         $client.Connect(1000)
         $writer = New-Object System.IO.StreamWriter($client)
-        $writer.WriteLine($id)
+        $writer.WriteLine($item)
         $writer.Flush()
         return (New-Object System.IO.StreamReader($client)).ReadLine()
     } catch {
@@ -177,7 +180,7 @@ function Enter-Lock($mutex) {
 
 $mutex = New-Object System.Threading.Mutex($false, "Local\$pipeName")
 while (-not (Enter-Lock $mutex)) {
-    $reply = Send-ToBusyCopy $videoId
+    $reply = Send-ToBusyCopy $firstItem
     if ($reply) {
         Show-Notification 'yt-dlp' $reply
         exit 0
@@ -199,7 +202,7 @@ if (-not $ytDlp) {
 }
 
 $queue = New-Object 'System.Collections.Generic.Queue[string]'
-$queue.Enqueue($videoId)
+$queue.Enqueue($firstItem)
 $current = $null
 $server = $null
 $waiting = $null
@@ -216,15 +219,15 @@ function Receive-Links {
     while ($script:waiting.IsCompleted) {
         try {
             $script:server.EndWaitForConnection($script:waiting)
-            $id = (New-Object System.IO.StreamReader($script:server)).ReadLine()
-            if ($id -cnotmatch $idPattern) {
-                $reply = 'Ignored: not a video ID.'
-            } elseif ($id -ceq $script:current -or $queue.Contains($id)) {
+            $item = (New-Object System.IO.StreamReader($script:server)).ReadLine()
+            if ($item -cnotmatch $itemPattern) {
+                $reply = 'Ignored: not a video link.'
+            } elseif ($item -ceq $script:current -or $queue.Contains($item)) {
                 $reply = 'Already downloading or queued.'
             } elseif ($queue.Count -ge $maxQueued) {
                 $reply = "The queue is full ($maxQueued videos); this one was not added."
             } else {
-                $queue.Enqueue($id)
+                $queue.Enqueue($item)
                 $reply = "Added to the download queue (position $($queue.Count))."
             }
             $writer = New-Object System.IO.StreamWriter($script:server)
@@ -279,7 +282,8 @@ function Get-ProgressValues([string]$outFile) {
 
 # Downloads one video. yt-dlp's output goes to temporary files, which become
 # the log if the download fails.
-function Invoke-Download([string]$id) {
+function Invoke-Download([string]$item) {
+    $site, $id = $item -split '/', 2
     $existing = Find-SavedVideo $id
     if ($existing) {
         $title = $existing.Name.Substring(0, $existing.Name.Length - " [$id].mp4".Length)
@@ -296,11 +300,21 @@ function Invoke-Download([string]$id) {
     $pathFile = Join-Path $work 'path.txt'
     $outFile = Join-Path $work 'out.txt'
     $errFile = Join-Path $work 'err.txt'
-    $url = "https://www.youtube.com/watch?v=$id"
+    if ($site -ceq 'facebook') {
+        # Works for Reels too. Facebook titles start with view and reaction
+        # counts, which are dropped, and can be a whole post, which is cut short.
+        $url = "https://www.facebook.com/watch/?v=$id"
+        $siteArguments = '--replace-in-metadata title "^[^|]*\breactions? \| " "" '
+        $fileTitle = '%(title).150B'
+    } else {
+        $url = "https://www.youtube.com/watch?v=$id"
+        $siteArguments = ''
+        $fileTitle = '%(title)s'
+    }
 
     # -t mp4 prefers H.264 + AAC in an MP4 file; res:1080 caps the resolution.
-    $arguments = "--verbose --newline --progress-delta 1 --no-playlist -t mp4 -S vcodec:h264,res:1080 " +
-                 "-P `"$saveDir`" -o `"%(title)s [%(id)s].%(ext)s`" " +
+    $arguments = "--verbose --newline --progress-delta 1 --no-playlist -t mp4 -S vcodec:h264,res:1080 $siteArguments" +
+                 "-P `"$saveDir`" -o `"$fileTitle [%(id)s].%(ext)s`" " +
                  "--print-to-file before_dl:%(title)s `"$titleFile`" " +
                  "--print-to-file after_move:%(filepath)s `"$pathFile`" -- $url"
     $process = Start-Process -FilePath $ytDlp -ArgumentList $arguments -NoNewWindow -PassThru `
@@ -347,7 +361,7 @@ function Invoke-Download([string]$id) {
                    @('', '--- yt-dlp errors and details ---') + @(Get-Content -LiteralPath $errFile -ErrorAction SilentlyContinue)
         $log = Write-FailureLog $id "Download failed: $url (yt-dlp exit code $($process.ExitCode))" $details
         $reason = @($details | Where-Object { $_ -like 'ERROR:*' }) | Select-Object -Last 1
-        $reason = if ($reason) { ($reason -replace '^ERROR:\s*(\[[^\]]+\]\s*)?([A-Za-z0-9_-]{11}:\s*)?', '').TrimEnd('.') } else { "yt-dlp exit code $($process.ExitCode)" }
+        $reason = if ($reason) { ($reason -replace '^ERROR:\s*(\[[^\]]+\]\s*)?(([A-Za-z0-9_-]{11}|[0-9]+):\s*)?', '').TrimEnd('.') } else { "yt-dlp exit code $($process.ExitCode)" }
         Show-Notification 'Download failed' "${title}: $reason. Click to open the log." $log $id
     }
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

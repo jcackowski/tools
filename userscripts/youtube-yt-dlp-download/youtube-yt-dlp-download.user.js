@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube yt-dlp Download
 // @namespace    github.com/jcackowski/tools
-// @version      0.7.0
+// @version      0.7.1
 // @description  Makes YouTube's Download buttons hand the video to yt-dlp on your computer.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -20,8 +20,8 @@
  * - YouTube's own Download is taken over, in menus and in the row of buttons
  *   under a playing video. That row always gets a Download button.
  * - Each one opens a `ytdlp:youtube/<video ID>` link. Windows passes it to
- *   ytdlp-handler.ps1 (set up by install.ps1 in this folder), which runs
- *   yt-dlp in the background and reports through Windows notifications.
+ *   ytdlp-handler.ps1 (set up by _shared/yt-dlp-handler/install.ps1), which
+ *   runs yt-dlp in the background and reports through Windows notifications.
  * - Only the video ID is sent; the handler rebuilds the YouTube URL itself.
  * - YouTube changes videos without reloading the page, so the video ID and
  *   title are read when the button is pressed, not when it is added.
