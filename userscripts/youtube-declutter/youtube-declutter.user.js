@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Declutter
 // @namespace    github.com/jcackowski/tools
-// @version      0.1.3
+// @version      0.1.4
 // @description  Hides unused sidebar sections, banners and shelves on YouTube, expands the subscriptions list, and opens Shorts in the normal player.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -24,8 +24,10 @@
  * - YouTube only renders the rest of the subscriptions list after "Show more"
  *   is clicked, so the script clicks it once the sidebar appears. The sidebar
  *   stays in place while you browse, so this happens once per page load.
- * - Shorts are sent to /watch?v=<id> both when a Shorts page is opened
- *   directly and when YouTube switches to one without reloading.
+ * - Shorts are sent to /watch?v=<id> through YouTube's own in-page
+ *   navigation, both when a Shorts link is followed and when a Shorts page is
+ *   opened directly. A full page load of /watch?v=<id> can't be used: when
+ *   signed in, YouTube redirects it back to /shorts/<id>.
  */
 
 (() => {
@@ -52,16 +54,37 @@
         redirectShorts: true,
     };
 
-    const VIDEO_ID = /^\/shorts\/([A-Za-z0-9_-]{11})(?:[/?#]|$)/;
-
-    const redirectShorts = () => {
-        const match = location.pathname.match(VIDEO_ID);
-        if (match) location.replace(`/watch?v=${match[1]}`);
-    };
-
     if (CONFIG.redirectShorts) {
-        redirectShorts();
-        document.addEventListener('yt-navigate-start', redirectShorts);
+        const SHORTS_ID = /^\/shorts\/([A-Za-z0-9_-]{11})(?:[/?#]|$)/;
+        const watchEndpoint = (videoId) => ({
+            commandMetadata: { webCommandMetadata: { url: `/watch?v=${videoId}`, webPageType: 'WEB_PAGE_TYPE_WATCH', rootVe: 3832 } },
+            watchEndpoint: { videoId },
+        });
+
+        // Links to a Short: swap the target for the watch page before YouTube
+        // acts on it.
+        document.addEventListener('yt-navigate', (event) => {
+            const endpoint = event.detail?.endpoint;
+            const videoId = endpoint?.reelWatchEndpoint?.videoId ||
+                endpoint?.commandMetadata?.webCommandMetadata?.url?.match(SHORTS_ID)?.[1];
+            if (videoId) event.detail.endpoint = watchEndpoint(videoId);
+        }, true);
+
+        // A Shorts page that was opened directly. Back/forward onto one is left
+        // alone so Back doesn't bounce straight to the watch page again.
+        let fromHistory = false;
+        window.addEventListener('popstate', () => { fromHistory = true; });
+        document.addEventListener('yt-navigate-finish', () => {
+            const videoId = location.pathname.match(SHORTS_ID)?.[1];
+            if (videoId && !fromHistory) {
+                document.querySelector('ytd-app')?.dispatchEvent(new CustomEvent('yt-navigate', {
+                    bubbles: true,
+                    composed: true,
+                    detail: { endpoint: watchEndpoint(videoId) },
+                }));
+            }
+            fromHistory = false;
+        });
     }
 
     const section = (href) => `ytd-guide-section-renderer:has(a[href="${href}"])`;
