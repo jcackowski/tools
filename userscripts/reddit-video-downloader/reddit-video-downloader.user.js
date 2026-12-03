@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Reddit Video Downloader
 // @namespace    reddit-video-downloader
-// @version      0.6.0
+// @version      0.6.1
 // @description  Right-click a Reddit-hosted (v.redd.it) video to download it, with sound, on old and new Reddit layouts.
 // @author       Jay Cackowski
 // @match        https://old.reddit.com/*
@@ -33,7 +33,8 @@
  * - Packaged-media links are signed and expire after a few hours, so they are
  *   always read fresh when a download starts.
  * - Downloads start from a right-click menu (_shared/context-menu.js) on a
- *   video post's player, title or (old layout) thumbnail. Desktop
+ *   video post's player, title or (old layout) thumbnail or expanded video,
+ *   Reddit's or Reddit Enhancement Suite's. Desktop
  *   notifications report the start and the result.
  */
 
@@ -225,7 +226,7 @@
 
     const oldRedditVideo = (event) => {
         const thing = event.target.closest(OLD_POST);
-        if (!thing || !event.target.closest('a.thumbnail, a.title, .expando')) return null;
+        if (!thing || !event.target.closest('a.thumbnail, a.title, .expando, .res-expando-box')) return null;
         const info = {
             postId: (thing.dataset.fullname || '').replace(/^t3_/, ''),
             subreddit: thing.dataset.subreddit || '',
