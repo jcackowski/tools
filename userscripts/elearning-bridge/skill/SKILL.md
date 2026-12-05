@@ -17,9 +17,10 @@ Drives a course through `window.__elb`, exposed by the E-Learning Bridge userscr
 
 Repeat until the course reports completion or something needs the user:
 
-1. **Read.** `await __elb.snapshot()`. Keep course content in mind for later questions; `__elb.transcript()` returns every page seen.
+1. **Read.** `await __elb.snapshot()`. Keep course content in mind for later questions; `__elb.transcript()` returns every page seen. On a page with media, also call `__elb.captions({ mediaId })`: tracks with cues give the full transcript up front. After narration ends, `__elb.captions({ since })` (with the previous `liveTotal`) returns the caption lines and announcements shown since the last call. Record what matters with `__elb.note()`.
 2. **Decide**, in this order:
    - Unwatched media (`paused`, `playedPct` < 95, not `endedEvent`): click the player's own play control if there is one, otherwise `__elb.play(id)`. Then `__elb.waitMedia(id, { timeout: 60000 })` in a loop until `reason` is `ended`. A `paused` reason means something stopped it: re-read before acting.
+   - Narrated slides (media playing on its own, no advance control yet): `__elb.waitForControl({ kind: 'advance', timeout: 60000 })`. The course swaps its pause button for "Next slide" when narration ends, so a found advance control is the signal to move on; repeat on timeout.
    - Unvisited reveals (tabs, accordions, hotspots, cards; `state` without `expanded: true`, `selected: true` or a visited `classHints`): click each once.
    - Questions (`questions` not empty, or controls of kind `answer`): see below.
    - Advance controls (`kind: advance`) that aren't disabled.
