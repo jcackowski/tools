@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.5
+// @version      0.3.6
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -76,7 +76,7 @@
     const settingsLib = globalThis.jcSettings;
     const notifications = globalThis.jcNotifications;
 
-    const VERSION = '0.3.5';
+    const VERSION = '0.3.6';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
@@ -296,7 +296,19 @@
         if (/\b(play|replay|watch)\b/i.test(name)) return 'media';
         if (PLAYER.test(name)) return 'player';
         if (CHROME.test(name)) return 'chrome';
+        // Quiz widgets without answer semantics (matching cards, drop
+        // boxes, hotspots) are still answers on a slide labelled as a quiz.
+        if (isQuizSlide()) return 'answer';
         return 'other';
+    }
+
+    // EasyLlama labels quiz slides with a "QUIZ" line; the page holds only
+    // the current slide. Cached briefly: kindOf runs once per control.
+    const QUIZ_LABEL = /^\s*(quiz|knowledge check)\s*$/im;
+    let quizCache = { t: 0, v: false };
+    function isQuizSlide() {
+        if (Date.now() - quizCache.t > 250) quizCache = { t: Date.now(), v: QUIZ_LABEL.test(document.body?.innerText || '') };
+        return quizCache.v;
     }
 
     function describe(el) {
@@ -637,6 +649,19 @@
             const options = q.options.map((o) => ({ id: o.id, name: cleanName(o.name), selected: isSelected(o) }));
             return { prompt: q.prompt, options, answered: options.some((o) => o.selected) };
         });
+        // Quiz controls that aren't a recognised question group: one
+        // question, answered once the slide offers Next. The bridge can't
+        // tell which options were chosen, so the agent decides each click.
+        const grouped = new Set(questions.flatMap((q) => q.options.map((o) => o.id)));
+        const loose = controls.filter((c) => c.kind === 'answer' && c.visible && !grouped.has(c.id));
+        if (loose.length) {
+            const canAdvance = controls.some((c) => c.kind === 'advance' && c.visible && !c.faded && !c.obscured && !c.disabled);
+            questions.push({
+                prompt: clip(pt.headings.join(' / '), 400), kind: 'unrecognized',
+                options: loose.slice(0, 20).map((c) => ({ id: c.id, name: cleanName(c.name), selected: false, disabled: c.disabled })),
+                answered: canAdvance,
+            });
+        }
         // Sentences that ask something; often the real question when the
         // group's own label is generic ("Choose the correct answer").
         const asks = [...new Set(full.split(/\n+/).map((l) => l.trim()).filter((l) => /\?$/.test(l) && l.length > 8))].slice(0, 3);
@@ -1452,7 +1477,7 @@
     }
 
     const FEEDBACK_BAD = /\b(incorrect|not quite|that'?s (wrong|not right)|try again|wrong answer)\b/i;
-    const FEEDBACK_GOOD = /\b(that'?s (correct|right)|correct!|you got it|well done|great job)/i;
+    const FEEDBACK_GOOD = /\b(that'?s (correct|right)|correct!|you got it|well done|great job|way to go|nice work|good job)|^\s*correct[.!]?\s*$/i;
     let pendingAnswer = 0;
 
     function onFrameEvent(frameId, p) {
@@ -1769,11 +1794,19 @@
             || await nextEvent((e) => e.type === 'feedback', 3000);
         const s = currentKey ? record.slides[currentKey] : null;
         const choice = cleanName(r.target?.name);
+        // Multi-select and matching questions take several clicks; the record
+        // keeps every choice in order, this call reports its own.
         if (s && !s.answer) {
             s.answer = { choice, by: 'agent', at: new Date().toISOString() };
             saveRecord();
+        } else if (s && choice && !s.answer.choice.split(' + ').includes(choice)) {
+            s.answer.choice = `${s.answer.choice} + ${choice}`;
+            saveRecord();
         }
-        const out = { ok: true, key: currentKey, choice: s?.answer?.choice ?? choice, result: fb?.result || s?.result || 'unknown', feedback: fb?.text || s?.feedback || null };
+        const out = {
+            ok: true, key: currentKey, choice, allChoices: s?.answer?.choice ?? choice,
+            result: fb?.result || 'unknown', feedback: fb?.text || null,
+        };
         if (resume && !pilot.running && pilot.lastStop?.reason === 'answer') out.autopilot = pilotStart();
         return out;
     }
