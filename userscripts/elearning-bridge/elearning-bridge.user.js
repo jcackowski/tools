@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.1
+// @version      0.3.2
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -76,7 +76,7 @@
     const settingsLib = globalThis.jcSettings;
     const notifications = globalThis.jcNotifications;
 
-    const VERSION = '0.3.1';
+    const VERSION = '0.3.2';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
@@ -431,7 +431,7 @@
             liveLast.set(el, text);
             if (liveLines.at(-1)?.text === text) continue;
             const sn = announce && text.match(/^Slide (\d+) of (\d+)$/i);
-            if (sn) announcedSlide = { n: +sn[1], total: +sn[2] };
+            if (sn) announcedSlide = { n: +sn[1], total: +sn[2], title: null };
             liveLines.push({ t: new Date().toISOString(), source: announce ? 'announcement' : 'caption', text });
             if (liveLines.length > 1000) liveLines.shift();
             emitEvent('announce', { source: announce ? 'announcement' : 'caption', text });
@@ -609,8 +609,14 @@
     function frameModel({ textMax = 1500 } = {}) {
         const pt = pageText(textMax);
         const full = (document.body?.innerText || '');
+        const title = pt.headings[0] || '';
+        // Slide number: shown in the text, or announced for this slide. An
+        // announcement belongs to the title on screen when it was first used,
+        // so it isn't carried into the next slide.
         const sm = full.match(/\bSlide (\d+) of (\d+)\b/i);
-        const m = sm ? [sm[0], sm[1], sm[2]] : announcedSlide && ['', String(announcedSlide.n), String(announcedSlide.total)];
+        if (announcedSlide && announcedSlide.title === null) announcedSlide.title = title;
+        const ann = announcedSlide && announcedSlide.title === title ? announcedSlide : null;
+        const m = sm ? [sm[0], sm[1], sm[2]] : ann && ['', String(ann.n), String(ann.total)];
         const controls = collectControls(true);
         const media = [...deepAll(document, 'video,audio')].map(mediaInfo).filter((x) => x.duration > 0).map((x) => ({
             id: x.id, tag: x.tag, state: x.ended ? 'ended' : x.paused ? 'paused' : 'playing',
@@ -626,11 +632,12 @@
         const asks = [...new Set(full.split(/\n+/).map((l) => l.trim()).filter((l) => /\?$/.test(l) && l.length > 8))].slice(0, 3);
         const shown = controls.filter((c) => c.visible);
         const group = (k) => shown.filter((c) => c.kind === k).map(brief);
-        const title = pt.headings[0] || '';
+        // Without a number the title is the key: page text includes live
+        // captions and changes while a slide plays.
         return {
             frameId: FRAME_ID, url: HERE,
             slide: m ? { n: +m[1], total: +m[2] } : null,
-            key: m ? `slide-${m[1]}` : `page-${hash(title + full.slice(0, 300))}`,
+            key: m ? `slide-${m[1]}` : `title-${hash(title || 'untitled')}`,
             title, headings: pt.headings, text: pt.text, asks,
             needs: needsOf({ questions, controls, media }),
             questions,
@@ -757,6 +764,11 @@
         if (action === 'click' && target.disabled) return { ok: false, reason: 'disabled', target };
         if (dryRun) return { ok: true, dryRun: true, would: action, method, target };
 
+        // Report the state the action is taken in before changing it.
+        if (!IS_TOP) {
+            clearTimeout(watchState.timer);
+            runWatch();
+        }
         el.scrollIntoView({ block: 'center', inline: 'center' });
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         const before = fingerprint();
@@ -1274,6 +1286,18 @@
             return;
         }
         if (event === 'slide') {
+            // The number appeared on a slide that was keyed by its title:
+            // fold the title entry into the numbered one.
+            const prev = currentKey && record.slides[currentKey];
+            if (data.slide && prev && currentKey.startsWith('title-') && prev.title === data.title) {
+                const into = slideRec(data.key, data);
+                for (const [k, v] of Object.entries(prev)) if (!(k in into) || k === 'live') into[k] = k === 'live' ? [...(v || []), ...(into.live || [])] : v;
+                into.key = data.key;
+                delete record.slides[currentKey];
+                const tried = pilot.clicked.get(currentKey);
+                if (tried) pilot.clicked.set(data.key, new Set([...tried, ...(pilot.clicked.get(data.key) || [])]));
+                pilot.mergedTo = data.key;
+            }
             currentKey = data.key;
             slideRec(data.key, data).lastSeen = new Date().toISOString();
             saveRecord();
@@ -1356,8 +1380,9 @@
         const m = pickContent(replies);
         const base = { at: new Date().toISOString(), paused: state.paused, dryRun: state.dryRun, autopilot: pilotStatus() };
         if (!m) return { ...base, frameId: null, needs: { type: 'no_course' } };
-        currentKey = m.key;
-        const s = slideRec(m.key, m);
+        // Read only: slide events own the record and the current slide, so a
+        // reply that arrives late can't bring back a key already merged.
+        const s = record.slides[m.key] || {};
         const { isTop, offset, hasContent, url, ...rest } = m;
         return { ...base, ...rest, answer: s.answer || null, result: s.result || null };
     }
@@ -1444,6 +1469,12 @@
                 continue;
             }
             noCourse = 0;
+            // A new slide (or a revisit) starts with nothing tried, unless its
+            // key only changed because the slide's number appeared.
+            if (pg.key !== pilot.lastKey) {
+                if (pilot.mergedTo !== pg.key) pilot.clicked.delete(pg.key);
+                pilot.lastKey = pg.key;
+            }
             const nd = pg.needs;
             // Trying a different play or reveal control is progress, not a repeat.
             const triedCount = ['play', 'interact'].includes(nd.type) ? pilot.clicked.get(pg.key)?.size || 0 : '';
