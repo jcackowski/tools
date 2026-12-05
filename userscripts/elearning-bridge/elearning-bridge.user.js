@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.4
+// @version      0.3.5
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -76,7 +76,7 @@
     const settingsLib = globalThis.jcSettings;
     const notifications = globalThis.jcNotifications;
 
-    const VERSION = '0.3.4';
+    const VERSION = '0.3.5';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
@@ -417,9 +417,13 @@
     const liveLines = [];
     const liveLast = new WeakMap();
     // Some players show "Slide N of M" only once the slide is complete but
-    // announce it when the slide opens; the last announcement keeps the
-    // slide key stable meanwhile.
+    // announce it when the slide opens, before the new heading renders. The
+    // announced number belongs to the first heading that appears after the
+    // announcement: a new element, or new text in the old one. That also
+    // tells apart consecutive slides with the same heading text.
     let announcedSlide = null;
+    const firstHeading = () => deepAll(document, 'h1,h2,h3,h4,h5,h6,[role=heading]')
+        .find((h) => !h.closest('[data-elb-panel]') && visibility(h).visible && h.innerText.trim()) || null;
     let liveTimer;
     function scanLive() {
         for (const el of deepAll(document, LIVE_SELECTOR)) {
@@ -431,7 +435,10 @@
             liveLast.set(el, text);
             if (liveLines.at(-1)?.text === text) continue;
             const sn = announce && text.match(/^Slide (\d+) of (\d+)$/i);
-            if (sn) announcedSlide = { n: +sn[1], total: +sn[2], title: null };
+            if (sn) {
+                const h = firstHeading();
+                announcedSlide = { n: +sn[1], total: +sn[2], staleEl: h, staleText: h ? clip(h.innerText, 200) : '', el: null };
+            }
             liveLines.push({ t: new Date().toISOString(), source: announce ? 'announcement' : 'caption', text });
             if (liveLines.length > 1000) liveLines.shift();
             emitEvent('announce', { source: announce ? 'announcement' : 'caption', text });
@@ -610,12 +617,14 @@
         const pt = pageText(textMax);
         const full = (document.body?.innerText || '');
         const title = pt.headings[0] || '';
-        // Slide number: shown in the text, or announced for this slide. An
-        // announcement belongs to the title on screen when it was first used,
-        // so it isn't carried into the next slide.
+        // Slide number: shown in the text, or announced for this slide.
         const sm = full.match(/\bSlide (\d+) of (\d+)\b/i);
-        if (announcedSlide && announcedSlide.title === null) announcedSlide.title = title;
-        const ann = announcedSlide && announcedSlide.title === title ? announcedSlide : null;
+        const headEl = firstHeading();
+        if (announcedSlide && !announcedSlide.el && headEl
+            && (headEl !== announcedSlide.staleEl || clip(headEl.innerText, 200) !== announcedSlide.staleText)) {
+            announcedSlide.el = headEl;
+        }
+        const ann = announcedSlide?.el && announcedSlide.el === headEl ? announcedSlide : null;
         const m = sm ? [sm[0], sm[1], sm[2]] : ann && ['', String(ann.n), String(ann.total)];
         const lesson = tocPos && title && tocPos.title === title ? { chapter: tocPos.chapter, name: tocPos.name, index: tocPos.index } : null;
         const controls = collectControls(true);
@@ -645,6 +654,7 @@
             key: m ? `slide-${m[1]}`
                 : lesson ? `lesson-${hash(`${lesson.chapter.n}|${lesson.name}`)}`
                     : title ? `title-${hash(title)}` : watchState.key || 'untitled',
+            keyFrom: sm ? 'text' : ann ? 'announcement' : lesson ? 'menu' : title ? 'title' : 'kept',
             lesson,
             title, headings: pt.headings, text: pt.text, asks,
             needs: needsOf({ questions, controls, media }),
@@ -689,12 +699,12 @@
             // Selections already on screen when a slide opens (such as the
             // previous slide's, mid-transition) are not new answers.
             watchState.picks = picks;
-            emitEvent('slide', { key: m.key, slide: m.slide, title: m.title, lesson: m.lesson });
+            emitEvent('slide', { key: m.key, keyFrom: m.keyFrom, slide: m.slide, title: m.title, lesson: m.lesson });
         }
         const needsSig = `${m.key}|${m.needs.type}|${m.needs.id || ''}`;
         if (needsSig !== watchState.needs) {
             watchState.needs = needsSig;
-            emitEvent('needs', { key: m.key, slide: m.slide, needs: m.needs });
+            emitEvent('needs', { key: m.key, keyFrom: m.keyFrom, title: m.title, slide: m.slide, needs: m.needs });
         }
         if (picks !== watchState.picks) {
             watchState.picks = picks;
@@ -922,7 +932,9 @@
         if (method === 'keyboard') keyboardActivate(el);
         else syntheticClick(el);
         const changed = await waitChange(before, timeout);
-        return { ok: true, changed, method, target: el.isConnected ? describe(el) : target };
+        // `target` is the control as clicked; players often reuse the element
+        // (Next becomes Pause on the next slide), so its new state is `after`.
+        return { ok: true, changed, method, target, after: el.isConnected ? describe(el) : null };
     }
 
     // ---------- SCORM progress sniffing (experimental) ----------
@@ -1022,9 +1034,26 @@
         new MutationObserver(() => { lastMutation = Date.now(); })
             .observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
         if (!IS_TOP) {
-            new MutationObserver(() => {
-                clearTimeout(liveTimer);
-                liveTimer = setTimeout(scanLive, 100);
+            // Announcements are read as soon as they change, so a slide number
+            // is tied to the heading on screen at that moment and short-lived
+            // lines aren't overwritten first. Other caption changes are read
+            // at most every 100 ms; the timer isn't reset, so steady DOM
+            // churn can't hold scanning off.
+            new MutationObserver((records) => {
+                const inAnnounce = records.some((r) => {
+                    const n = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+                    return n?.closest?.(LIVE_ANNOUNCE);
+                });
+                if (inAnnounce) {
+                    clearTimeout(liveTimer);
+                    liveTimer = null;
+                    scanLive();
+                } else if (!liveTimer) {
+                    liveTimer = setTimeout(() => {
+                        liveTimer = null;
+                        scanLive();
+                    }, 100);
+                }
             }).observe(document.documentElement, { subtree: true, childList: true, characterData: true });
             scanLive();
             new MutationObserver(scheduleWatch)
@@ -1129,6 +1158,7 @@
         // `media` is an array in snapshots and a single object in act replies.
         [payload.media].flat().forEach(shift);
         shift(payload.target);
+        shift(payload.after);
         shift(payload.control);
         return payload;
     }
@@ -1390,6 +1420,7 @@
 
     // Stores the slide's text, questions and caption-track transcripts.
     const capturing = new Set();
+    const lastCapture = new Map();
     async function captureSlide(frameId, key) {
         if (capturing.has(key)) return;
         capturing.add(key);
@@ -1397,8 +1428,11 @@
             const [m] = await request('model', { textMax: 8000 }, frameId, { timeout: 4000 });
             if (!m || m.key !== key) return;
             const s = slideRec(key, m);
-            s.text = m.text;
-            s.headings = m.headings;
+            // Slides reveal content in steps; keep every line seen, in order.
+            const have = new Set((s.text || '').split('\n').map((l) => l.trim()).filter(Boolean));
+            const added = m.text.split('\n').map((l) => l.trim()).filter((l) => l && !have.has(l) && (have.add(l), true));
+            if (added.length) s.text = [s.text, ...added].filter(Boolean).join('\n');
+            s.headings = [...new Set([...(s.headings || []), ...m.headings])].slice(0, 30);
             if (m.asks.length) s.asks = m.asks;
             if (m.questions.length) s.questions = m.questions.map((q) => ({ prompt: q.prompt, options: q.options.map((o) => o.name) }));
             if (m.media.some((x) => x.captionTracks)) {
@@ -1450,6 +1484,12 @@
         } else if (event === 'needs') {
             currentKey = data.key;
             lastNeeds = data;
+            // What the slide needs changes as it reveals content; capture
+            // again, at most every 2 s per slide.
+            if (Date.now() - (lastCapture.get(data.key) || 0) > 2000) {
+                lastCapture.set(data.key, Date.now());
+                captureSlide(frameId, data.key);
+            }
         } else if (event === 'answered') {
             const s = slideRec(data.key);
             const by = Date.now() - pendingAnswer < 15000 ? 'agent' : 'user';
@@ -1644,8 +1684,18 @@
             if (nd.type === 'confirm') return pilotHalt('confirm', pg);
             pilot.steps++;
             if (nd.type === 'next') {
+                const seq0 = eventSeq;
                 const r = await act(nd.id);
                 if (!r.ok) return pilotHalt('act_failed', pg, { act: { reason: r.reason, name: nd.name } });
+                // The course announced another slide but hasn't rendered it
+                // yet, and the old Next button can still be clicked: wait for
+                // the slide to change instead of clicking it again.
+                const isSlideAnn = (e) => e.type === 'announce' && /^Slide \d+ of \d+$/i.test(e.text)
+                    && !(pg.slide && e.text.startsWith(`Slide ${pg.slide.n} `));
+                const announced = events.some((e) => e.seq > seq0 && isSlideAnn(e))
+                    || await nextEvent(isSlideAnn, 600);
+                const moved = (e) => e.type === 'slide' && e.key !== pg.key && !(pg.slide && e.slide?.n === pg.slide.n);
+                if (announced && !events.some((e) => e.seq > seq0 && moved(e))) await nextEvent(moved, 8000);
             } else if (nd.type === 'wait_media') {
                 const ms = Math.min(90000, ((nd.remaining || 20) + 8) * 1000);
                 await nextEvent((e) => isNav(e) || (e.type === 'media' && e.state !== 'playing'), ms);

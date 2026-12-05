@@ -29,13 +29,13 @@ In the Violentmonkey menu on the player page. Changes apply in every frame witho
 
 **Start autopilot** in the panel, or `__elb.autopilot.start()`, works through routine slides on its own: it presses the course's play button (also when the player has faded it out), waits for narration to end, opens reveal cards and tabs once each, and presses Next. It stops when a slide needs an answer, a confirmation (attest, submit, finish), or something it doesn't recognise, and after repeated failures. A stop carries the slide, its question and options, the controls, and passages from earlier slides that match the question.
 
-It never clicks gated controls, and answers only through `__elb.answer()`, which needs Auto answer on.
+It never clicks gated controls, and answers only through `__elb.answer()`, which needs Auto answer on. After pressing Next, if the course announces the next slide before showing it, the autopilot waits for the slide to appear rather than pressing Next again.
 
 When a slide shows no slide number yet, the autopilot opens the course's navigation menu once, reads which lesson is marked current, and closes it again. It clicks only the menu's toggle and close controls. After two failed attempts it stops trying for the session.
 
 ## Course record
 
-Each course gets a record in the script's storage, so it survives reloads, closed tabs and browser restarts: the chapter outline from the course menu, and per slide, its chapter and lesson, the text, caption-track transcripts, screen-reader announcements, questions and options, the answer chosen (by you or the agent) and the result the course announced. No URLs, cookies or tokens are stored. `__elb.record()` lists it, `__elb.search(text)` finds passages, `__elb.clearRecord()` deletes it.
+Each course gets a record in the script's storage, so it survives reloads, closed tabs and browser restarts: the chapter outline from the course menu, and per slide, its chapter and lesson, every line of text it showed (slides that reveal content in steps keep all of it), caption-track transcripts, screen-reader announcements, questions and options, the answer chosen (by you or the agent) and the result the course announced. No URLs, cookies or tokens are stored. `__elb.record()` lists it, `__elb.search(text)` finds passages, `__elb.clearRecord()` deletes it.
 
 Notifications fire when the bridge pauses (except from the panel), when a gated control needs confirmation, when the course reports completion, and when the agent calls `__elb.notify()`. The same message is not repeated within 30 seconds.
 
@@ -57,7 +57,7 @@ All calls are async and return plain objects.
 | `__elb.toc()` | Opens the course menu if needed, returns the chapters, their visible lessons and the current lesson, stores the outline, and closes the menu again (a menu that was already open stays open). |
 | `__elb.record({ key, full })` / `search(text)` / `clearRecord()` | The course record: summary, one slide, or everything; passages matching some text; delete. |
 | `__elb.snapshot({ full, textMax })` | Per content frame: headings, visible text, controls (id, role, accessible name, kind, disabled, state, rect), media, question groups (including Yes/No toggle buttons), sniffed SCORM progress, and a fingerprint. `full: true` includes hidden controls. |
-| `__elb.act(id, { confirm, answer, timeout })` | Clicks a control, waits for the DOM to change and settle, and retries once with keyboard activation if nothing changed. |
+| `__elb.act(id, { confirm, answer, timeout })` | Clicks a control, waits for the DOM to change and settle, and retries once with keyboard activation if nothing changed. Returns the control as clicked (`target`) and its state afterwards (`after`), since players often reuse a button (Next becomes Pause). |
 | `__elb.play(id)` / `__elb.waitMedia(id, { timeout })` | Starts a video or audio element / waits for its `ended` event. Reports `playedPct` from the media's played ranges. |
 | `__elb.scrollEnd(frameId)` | Scrolls a frame's scroll containers to the bottom, for pages that unlock on scroll. |
 | `__elb.waitForChange({ timeout })` | Waits until any frame's content changes. |
