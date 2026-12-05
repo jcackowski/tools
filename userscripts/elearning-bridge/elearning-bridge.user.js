@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.1.3
+// @version      0.2.0
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -11,8 +11,15 @@
 // @match        https://*.mygo1.com/play/*
 // @match        https://scorm.go1static.com/*
 // @match        https://*.easyllama.com/*
-// @grant        none
-// @run-at       document-end
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
+// @grant        GM_unregisterMenuCommand
+// @grant        GM_addValueChangeListener
+// @grant        GM_notification
+// @require      https://raw.githubusercontent.com/jcackowski/tools/settings-v1.0.0/userscripts/_shared/settings.js#sha256=6c05627aec6c4d1547713eec68cbd9ef093b7311a3c2a89abc5bc8a1a2e53ecd
+// @require      https://raw.githubusercontent.com/jcackowski/tools/notifications-v1.0.0/userscripts/_shared/notifications.js#sha256=b36f0c3f5c345de737fa7d1f6a6151c889c8bb81e43fac3302a194d0eff59029
+// @run-at       document-start
 // @inject-into  page
 // @downloadURL  https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/elearning-bridge/elearning-bridge.user.js
 // @updateURL    https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/elearning-bridge/elearning-bridge.user.js
@@ -21,8 +28,8 @@
 /*
  * How it works
  * - One copy runs in every matched frame. The copy in the top frame is the
- *   hub: it exposes `window.__elb` and draws a small control panel. Every
- *   other copy is a frame agent.
+ *   hub: it exposes `window.__elb`, draws a small control panel and owns the
+ *   settings menu. Every other copy is a frame agent.
  * - The hub sends commands down the frame tree with postMessage. Each frame
  *   relays them to its own child frames and runs the ones addressed to it.
  * - Replies travel back up one parent at a time. Each parent adds the
@@ -30,10 +37,22 @@
  *   coordinates.
  * - Messages are accepted only from ALLOWED_ORIGINS and only in the expected
  *   direction (commands from the parent, replies from a child frame).
- * - Safety rules are enforced in the frame that owns the element:
- *   answer choices are never clicked, gated controls (attest, submit,
- *   finish, ...) need `confirm: true`, nothing runs while paused, and dry
- *   run only describes what would happen.
+ * - Settings (script manager menu, from _shared/settings.js):
+ *   - Keep playing when tab is hidden: from document-start, the page sees
+ *     document.hidden = false, visibilityState = 'visible' and hasFocus() =
+ *     true, and never receives visibilitychange or window-level blur /
+ *     focusout events. Checked on every read, so turning it off restores the
+ *     browser's real values at once. pagehide and beforeunload are untouched.
+ *   - Auto answer questions: answer choices can be clicked, but only when the
+ *     call also passes `answer: true`.
+ *   - Notifications: desktop alert plus an in-page modal
+ *     (_shared/notifications.js) when the course needs the user.
+ *   The hub broadcasts every change to the frames, so changes apply without
+ *   a reload.
+ * - Safety rules are enforced in the frame that owns the element: answer
+ *   choices need the auto-answer setting and `answer: true`, gated controls
+ *   (attest, submit, finish, ...) need `confirm: true`, nothing runs while
+ *   paused, and dry run only describes what would happen.
  * - Nothing reads cookies, storage of the course frames, or URL query
  *   strings. Frame URLs are reported as origin + path, with token-like path
  *   segments redacted.
@@ -42,12 +61,23 @@
 (() => {
     'use strict';
 
+    // From _shared/settings.js and _shared/notifications.js (@require).
+    // Taken now, before another script on the page can replace the globals.
+    const settingsLib = globalThis.jcSettings;
+    const notifications = globalThis.jcNotifications;
+
+    const VERSION = '0.2.0';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
         /^https:\/\/scorm\.go1static\.com$/,
         /^https:\/\/([\w-]+\.)?easyllama\.com$/,
     ];
+    const SETTINGS = {
+        keepActive: { label: 'Keep playing when tab is hidden', default: true },
+        autoAnswer: { label: 'Auto answer questions', default: false },
+        notify: { label: 'Notifications', default: true },
+    };
     const GATED = /\b(attest\w*|certif\w*|acknowledg\w*|i agree|agree|e-?sign\w*|signature|submit\w*|finish\w*|complete (the )?(course|training)|exit|confirm\w*|check( my)? answers?)\b/i;
     const ADVANCE = /^(next|continue|start|begin|resume|proceed|let'?s go)\b|^[→›»>]$/i;
     const BACK = /^(back|previous|prev)\b|^[←‹«<]$/i;
@@ -63,7 +93,7 @@
         '[role=menuitem]', '[role=option]', '[role=switch]', '[role=slider]',
         '[tabindex]:not([tabindex="-1"])', '[onclick]',
     ].join(',');
-    const POLICY_REASONS = new Set(['answer_requires_user', 'needs_confirmation', 'paused']);
+    const POLICY_REASONS = new Set(['answer_requires_user', 'answer_requires_flag', 'needs_confirmation', 'paused']);
     const ANSWER_ROLES = new Set(['radio', 'checkbox', 'option', 'menuitemradio', 'menuitemcheckbox', 'switch']);
 
     const IS_TOP = window.top === window;
@@ -74,6 +104,53 @@
         .map((seg) => (/^[\w-]{16,}$/.test(seg) && /\d/.test(seg) ? '[redacted]' : seg)).join('/');
     const okOrigin = (o) => ALLOWED_ORIGINS.some((r) => r.test(o));
     const clip = (s, n = 160) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
+    const ready = (fn) => (document.readyState === 'loading'
+        ? document.addEventListener('DOMContentLoaded', fn, { once: true })
+        : fn());
+
+    // ---------- Settings (every frame) ----------
+
+    const setting = {};
+    for (const key of Object.keys(SETTINGS)) {
+        try {
+            setting[key] = Boolean(GM_getValue(`setting:${key}`, SETTINGS[key].default));
+        } catch {
+            setting[key] = SETTINGS[key].default;
+        }
+    }
+    try {
+        for (const key of Object.keys(SETTINGS)) {
+            GM_addValueChangeListener(`setting:${key}`, (name, oldValue, value) => { setting[key] = Boolean(value); });
+        }
+    } catch { /* hub broadcasts changes as well */ }
+
+    // ---------- Keep playing when hidden (every frame, document-start) ----------
+
+    (function installKeepActive() {
+        const proto = Document.prototype;
+        const pin = (prop, value) => {
+            const d = Object.getOwnPropertyDescriptor(proto, prop);
+            if (!d?.get) return;
+            try {
+                Object.defineProperty(proto, prop, {
+                    ...d,
+                    get() { return setting.keepActive ? value : d.get.call(this); },
+                });
+            } catch { /* locked by the browser */ }
+        };
+        pin('hidden', false);
+        pin('webkitHidden', false);
+        pin('visibilityState', 'visible');
+        pin('webkitVisibilityState', 'visible');
+        const nativeHasFocus = proto.hasFocus;
+        proto.hasFocus = function hasFocus() { return setting.keepActive || nativeHasFocus.call(this); };
+        for (const type of ['visibilitychange', 'webkitvisibilitychange', 'blur', 'focusout']) {
+            window.addEventListener(type, (e) => {
+                if (!setting.keepActive) return;
+                if (type.endsWith('visibilitychange') || e.target === window || e.target === document) e.stopImmediatePropagation();
+            }, true);
+        }
+    })();
 
     // ---------- DOM inspection (runs in every frame) ----------
 
@@ -175,8 +252,20 @@
         return s;
     }
 
+    // Toggle buttons used as answer choices: an aria-pressed button with at
+    // least one aria-pressed sibling within three ancestor levels.
+    function toggleGroupOf(el) {
+        if (!el.hasAttribute('aria-pressed')) return null;
+        let a = el.parentElement;
+        for (let i = 0; a && i < 3; i++, a = a.parentElement) {
+            if (a.querySelectorAll('[aria-pressed]').length >= 2) return a;
+        }
+        return null;
+    }
+
     function kindOf(el, role, name) {
-        if (ANSWER_ROLES.has(role) || el.closest('[role=radiogroup],[role=listbox],[role=group][aria-label*="answer" i]')) return 'answer';
+        if (ANSWER_ROLES.has(role) || toggleGroupOf(el)
+            || el.closest('[role=radiogroup],[role=listbox],[role=group][aria-label*="answer" i]')) return 'answer';
         if (GATED.test(name)) return 'gated';
         if (ADVANCE.test(name)) return 'advance';
         if (BACK.test(name)) return 'back';
@@ -197,7 +286,7 @@
         const seen = new Set();
         const out = [];
         for (const el of deepAll(document, CONTROL_SELECTOR)) {
-            if (seen.has(el) || el.closest('[data-elb-panel]')) continue;
+            if (seen.has(el) || el.closest('[data-elb-panel],dialog.jcn-modal')) continue;
             seen.add(el);
             const d = describe(el);
             if (d.visible || includeHidden) out.push(d);
@@ -206,7 +295,7 @@
         let extra = 0;
         for (const el of deepAll(document, 'div,span,li,img,svg,p')) {
             if (extra >= 80) break;
-            if (seen.has(el) || el.closest('[data-elb-panel]') || el.closest(CONTROL_SELECTOR)) continue;
+            if (seen.has(el) || el.closest('[data-elb-panel],dialog.jcn-modal') || el.closest(CONTROL_SELECTOR)) continue;
             if (getComputedStyle(el).cursor !== 'pointer') continue;
             if (el.parentElement && getComputedStyle(el.parentElement).cursor === 'pointer') continue;
             const d = describe(el);
@@ -293,15 +382,18 @@
     }
 
     // Live log of caption lines and screen-reader announcements as they
-    // appear, so lines shown between snapshots aren't lost.
+    // appear, so lines shown between snapshots aren't lost. Live regions
+    // inside buttons, dialogs and player control bars hold control labels,
+    // not content, and are skipped.
     const LIVE_ANNOUNCE = '[aria-live]:not([aria-live="off"]),[role=status],[role=alert]';
     const LIVE_SELECTOR = `.vjs-text-track-display,[class*="caption" i],[class*="subtitle" i],${LIVE_ANNOUNCE}`;
+    const LIVE_SKIP = 'button,[role=button],[role=dialog],dialog,.vjs-control-bar,.vjs-modal-dialog,.vjs-menu,[data-elb-panel]';
     const liveLines = [];
     const liveLast = new WeakMap();
     let liveTimer;
     function scanLive() {
         for (const el of deepAll(document, LIVE_SELECTOR)) {
-            if (el.closest('[data-elb-panel]') || el.parentElement?.closest(LIVE_SELECTOR)) continue;
+            if (el.closest(LIVE_SKIP) || el.parentElement?.closest(LIVE_SELECTOR)) continue;
             const announce = el.matches(LIVE_ANNOUNCE);
             if (!announce && !visibility(el).visible) continue;
             const text = clip(el.innerText || el.textContent, 500);
@@ -312,28 +404,32 @@
             if (liveLines.length > 1000) liveLines.shift();
         }
     }
-    if (!IS_TOP) {
-        new MutationObserver(() => {
-            clearTimeout(liveTimer);
-            liveTimer = setTimeout(scanLive, 100);
-        }).observe(document.documentElement, { subtree: true, childList: true, characterData: true });
-        scanLive();
+
+    function precedingHeading(el) {
+        const hs = deepAll(document, 'h1,h2,h3,h4,h5,h6,[role=heading]')
+            .filter((h) => h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+        return hs.at(-1)?.innerText || '';
     }
 
     function collectQuestions() {
         const groups = new Map();
-        for (const el of deepAll(document, 'input[type=radio],input[type=checkbox],[role=radio],[role=checkbox],[role=option]')) {
-            const box = el.closest('fieldset,[role=radiogroup],[role=listbox],[role=group]') || el.form || el.parentElement?.parentElement;
-            const key = box || el;
+        const add = (key, el) => {
             if (!groups.has(key)) groups.set(key, []);
-            groups.get(key).push(el);
+            if (!groups.get(key).includes(el)) groups.get(key).push(el);
+        };
+        for (const el of deepAll(document, 'input[type=radio],input[type=checkbox],[role=radio],[role=checkbox],[role=option]')) {
+            add(el.closest('fieldset,[role=radiogroup],[role=listbox],[role=group]') || el.form || el.parentElement?.parentElement || el, el);
+        }
+        for (const el of deepAll(document, '[aria-pressed]')) {
+            const box = toggleGroupOf(el);
+            if (box && !el.closest('[data-elb-panel],.vjs-control-bar')) add(box, el);
         }
         const out = [];
         for (const [box, els] of groups) {
             const vis = els.filter((e) => visibility(e).visible || visibility(e.closest('label') || e).visible);
             if (!vis.length) continue;
             const prompt = clip(box.querySelector?.('legend')?.innerText || box.getAttribute?.('aria-label')
-                || box.previousElementSibling?.innerText || '', 400);
+                || box.previousElementSibling?.innerText || precedingHeading(box), 400);
             out.push({
                 prompt,
                 options: vis.map((e) => ({ id: idOf(e), name: accName(e), state: stateOf(e) })),
@@ -363,8 +459,6 @@
     }
 
     let lastMutation = Date.now();
-    new MutationObserver(() => { lastMutation = Date.now(); })
-        .observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
 
     function frameSnapshot({ full = false, textMax = 3000 } = {}) {
         return {
@@ -483,7 +577,7 @@
         return scrollers.length + (se ? 1 : 0);
     }
 
-    async function frameAct({ id, action = 'click', method = 'pointer', confirm = false, dryRun = false, paused = false, timeout = 8000 }) {
+    async function frameAct({ id, action = 'click', method = 'pointer', confirm = false, answer = false, dryRun = false, paused = false, timeout = 8000 }) {
         if (paused) return { ok: false, reason: 'paused' };
         if (action === 'scrollEnd') {
             if (dryRun) return { ok: true, dryRun: true, would: 'scrollEnd' };
@@ -494,7 +588,10 @@
         const el = resolve(id);
         if (!el) return { ok: false, reason: 'stale_element' };
         const target = el.matches('video,audio') ? mediaInfo(el) : describe(el);
-        if (action === 'click' && target.kind === 'answer') return { ok: false, reason: 'answer_requires_user', target };
+        if (action === 'click' && target.kind === 'answer') {
+            if (!setting.autoAnswer) return { ok: false, reason: 'answer_requires_user', target };
+            if (!answer) return { ok: false, reason: 'answer_requires_flag', target };
+        }
         if (target.kind === 'gated' && !confirm) return { ok: false, reason: 'needs_confirmation', target };
         if (action === 'click' && target.disabled) return { ok: false, reason: 'disabled', target };
         if (dryRun) return { ok: true, dryRun: true, would: action, method, target };
@@ -543,7 +640,13 @@
         if (!s || s.length > 50000 || !s.includes('cmi.')) return;
         for (const k of CMI_KEYS) {
             const m = s.match(new RegExp(`${k.replace(/\./g, '\\.')}["'\\s,:=]+["']?([\\w.\\- ]{1,40})`));
-            if (m) cmi[k] = m[1].trim();
+            if (!m) continue;
+            const value = m[1].trim();
+            const wasComplete = /^(completed|passed)$/i.test(cmi[k] || '');
+            cmi[k] = value;
+            if (/status$/.test(k) && /^(completed|passed)$/i.test(value) && !wasComplete) {
+                sendUp({ ns: NS, dir: 'up', reqId: 'event', frameId: FRAME_ID, payload: { event: 'complete', key: k, value }, offset: { x: 0, y: 0 } });
+            }
         }
     });
 
@@ -578,8 +681,10 @@
             } else if (cmd === 'waitControl') {
                 const control = IS_TOP ? null : await waitControl(args);
                 payload = { found: !!control, control };
-            }
-            else payload = { ok: false, reason: 'unknown_command' };
+            } else if (cmd === 'setting') {
+                if (args.key in SETTINGS) setting[args.key] = Boolean(args.value);
+                payload = { ok: true, settings: { ...setting } };
+            } else payload = { ok: false, reason: 'unknown_command' };
         } catch (err) {
             payload = { ok: false, reason: 'exception', error: String(err?.message || err) };
         }
@@ -611,6 +716,23 @@
             else window.parent.postMessage({ ...d, offset }, '*');
         }
     });
+
+    ready(() => {
+        new MutationObserver(() => { lastMutation = Date.now(); })
+            .observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+        if (!IS_TOP) {
+            new MutationObserver(() => {
+                clearTimeout(liveTimer);
+                liveTimer = setTimeout(scanLive, 100);
+            }).observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+            scanLive();
+        }
+    });
+
+    // Child frames can load before this copy starts listening, and their
+    // hello is then lost. Asking them to announce again covers that order;
+    // frames that load later announce themselves.
+    relayDown({ ns: NS, dir: 'down', reqId: 'hello', cmd: 'ping', target: '*' });
 
     if (!IS_TOP) {
         sendUp({ ns: NS, dir: 'up', reqId: 'hello', frameId: FRAME_ID, payload: { url: HERE }, offset: { x: 0, y: 0 } });
@@ -654,6 +776,39 @@
         return entry;
     }
 
+    // ---------- Settings menu and notifications ----------
+
+    function onSettingChange(key, value) {
+        setting[key] = Boolean(value);
+        log('setting', `${SETTINGS[key].label}: ${value ? 'on' : 'off'}`);
+        request('setting', { key, value: Boolean(value) });
+    }
+    if (settingsLib) {
+        const lib = settingsLib.create(SETTINGS, { onChange: onSettingChange });
+        for (const key of Object.keys(SETTINGS)) setting[key] = lib.get(key);
+    }
+
+    let modal;
+    const lastNotice = new Map();
+    function notify(kind, title, message) {
+        log('notify', `${title}: ${clip(message, 120)}`);
+        if (!setting.notify) return { shown: false, reason: 'notifications off' };
+        const key = `${kind}|${title}|${message}`;
+        if (Date.now() - (lastNotice.get(key) || 0) < 30000) return { shown: false, reason: 'duplicate' };
+        lastNotice.set(key, Date.now());
+        try {
+            GM_notification({
+                title: `Course: ${title}`, text: message, tag: `elb-${kind}`,
+                onclick: () => { try { window.focus(); } catch { /* not allowed */ } },
+            });
+        } catch { /* GM_notification unavailable */ }
+        try {
+            if (modal?.open) modal.close();
+            modal = notifications?.showModal({ title, message, theme: 'dark' });
+        } catch { /* notifications.js unavailable */ }
+        return { shown: true };
+    }
+
     function shiftRects(payload, off) {
         const shift = (o) => {
             if (o?.rect) o.rect = { ...o.rect, x: o.rect.x + Math.round(off.x), y: o.rect.y + Math.round(off.y) };
@@ -669,6 +824,10 @@
     function hubReceive(d, offset) {
         if (d.frameId !== FRAME_ID) frames.set(d.frameId, { url: d.payload?.url ?? frames.get(d.frameId)?.url, seen: Date.now(), offset });
         if (d.reqId === 'hello') return;
+        if (d.reqId === 'event') {
+            if (d.payload?.event === 'complete') notify('complete', 'Course complete', `The course reported ${d.payload.key} = ${d.payload.value}.`);
+            return;
+        }
         const p = pending.get(d.reqId);
         if (!p) return;
         p.replies.push({ frameId: d.frameId, offset, ...shiftRects(d.payload, offset) });
@@ -706,7 +865,7 @@
         }
         return {
             at: new Date().toISOString(),
-            paused: state.paused, pauseReason: state.pauseReason, dryRun: state.dryRun,
+            paused: state.paused, pauseReason: state.pauseReason, dryRun: state.dryRun, settings: { ...setting },
             viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
             fingerprint: hash(content.map((r) => r.fingerprint).sort().join('|')),
             frames: content,
@@ -718,9 +877,9 @@
         return hash(replies.filter((r) => !r.isTop).map((r) => r.fingerprint).sort().join('|'));
     }
 
-    async function act(id, { action = 'click', confirm = false, timeout = 8000 } = {}) {
+    async function act(id, { action = 'click', confirm = false, answer = false, timeout = 8000 } = {}) {
         const frameId = String(id).split(':')[0];
-        const base = { paused: state.paused, dryRun: state.dryRun, confirm, timeout };
+        const base = { paused: state.paused, dryRun: state.dryRun, confirm, answer, timeout };
         if (state.paused) {
             log('refused', `paused: ${state.pauseReason}`, { id, action });
             return { ok: false, reason: 'paused', pauseReason: state.pauseReason };
@@ -755,6 +914,7 @@
         const name = r.target?.name || r.media?.tag || '';
         const type = r.dryRun ? 'dry-run' : r.ok ? 'action' : POLICY_REASONS.has(r.reason) ? 'blocked' : 'failed';
         log(type, `${action} "${clip(name, 60)}"${r.reason ? ` (${r.reason})` : ''}`, { id });
+        if (r.reason === 'needs_confirmation') notify('confirm', 'Confirmation needed', `"${clip(name, 80)}" needs your OK before it is clicked.`);
         return r;
     }
 
@@ -788,6 +948,7 @@
         store.set('paused', true);
         store.set('pauseReason', reason);
         log('pause', reason);
+        if (reason !== 'paused from panel') notify('paused', 'Bridge paused', reason);
     }
 
     function resume() {
@@ -829,6 +990,7 @@
         const row = mk('div', { style: 'margin-top:6px' });
         row.append(pauseBtn, dryBtn);
         panel.append(mk('style', {}, css), mk('strong', {}, 'Bridge'), ' ', mk('span', { 'data-elb-status': '' }), row,
+            mk('p', { 'data-elb-settings': '' }),
             mk('p', { 'data-elb-last': '', role: 'status', 'aria-live': 'polite' }));
         pauseBtn.addEventListener('click', () => (state.paused ? resume() : pause('paused from panel')));
         dryBtn.addEventListener('click', () => setDryRun(!state.dryRun));
@@ -841,15 +1003,18 @@
         panel.querySelector('[data-elb-status]').textContent = state.paused ? '· paused' : state.dryRun ? '· dry run' : '· active';
         panel.querySelector('[data-elb-pause]').textContent = state.paused ? 'Resume' : 'Pause';
         panel.querySelector('[data-elb-dry]').setAttribute('aria-pressed', String(state.dryRun));
+        panel.querySelector('[data-elb-settings]').textContent = Object.keys(SETTINGS)
+            .map((k) => `${SETTINGS[k].label}: ${setting[k] ? 'on' : 'off'}`).join(' · ');
         if (entry) panel.querySelector('[data-elb-last]').textContent = `${entry.type}: ${entry.msg}`;
     }
 
     // ---------- Public API ----------
 
     const api = {
-        version: '0.1.3',
+        version: VERSION,
         status: () => ({
-            paused: state.paused, pauseReason: state.pauseReason, dryRun: state.dryRun,
+            paused: state.paused, pauseReason: state.pauseReason, dryRun: state.dryRun, settings: { ...setting },
+            libraries: { settings: !!settingsLib, notifications: !!notifications, gmNotification: typeof GM_notification === 'function' },
             failures: state.failures, frames: [...frames].map(([id, f]) => ({ id, url: f.url, offset: f.offset })),
             logSize: logEntries.length,
         }),
@@ -862,6 +1027,13 @@
         waitForControl,
         captions,
         progress,
+        notify: (title, message, kind = 'input') => notify(kind, clip(title, 80), clip(message, 300)),
+        // The modal covers the page, so real clicks land on it until it closes.
+        dismiss: () => {
+            const open = !!modal?.open;
+            if (open) modal.close();
+            return { closed: open };
+        },
         pause,
         resume,
         setDryRun,
@@ -872,7 +1044,9 @@
     window.__elb = api;
     if (typeof unsafeWindow !== 'undefined') unsafeWindow.__elb = api;
 
-    buildPanel();
-    log('ready', `hub ${FRAME_ID} on ${location.hostname}`);
-    request('ping').then(pruneFrames);
+    ready(() => {
+        buildPanel();
+        log('ready', `hub ${FRAME_ID} on ${location.hostname}`);
+        request('ping').then(pruneFrames);
+    });
 })();
