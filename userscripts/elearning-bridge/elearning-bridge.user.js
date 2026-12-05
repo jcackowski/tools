@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.8
+// @version      0.3.9
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -76,7 +76,7 @@
     const settingsLib = globalThis.jcSettings;
     const notifications = globalThis.jcNotifications;
 
-    const VERSION = '0.3.8';
+    const VERSION = '0.3.9';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
@@ -641,6 +641,18 @@
         return { type: 'wait' };
     }
 
+    function slideLabelNodes() {
+        const out = [];
+        if (!document.body) return out;
+        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+            if (!/^\s*Slide \d+ of \d+\s*$/i.test(n.nodeValue)) continue;
+            if (n.parentElement?.closest(`${LIVE_ANNOUNCE},[data-elb-panel]`)) continue;
+            out.push(n);
+        }
+        return out;
+    }
+
     function frameModel({ textMax = 1500 } = {}) {
         const pt = pageText(textMax);
         const full = (document.body?.innerText || '');
@@ -661,15 +673,32 @@
             t: x.t, duration: x.duration, remaining: +Math.max(0, x.duration - x.t).toFixed(1), playedPct: x.playedPct,
             captionTracks: x.tracks.length,
         }));
-        const questions = collectQuestions().map((q) => {
+        // Players that keep earlier slides on the page (EasyLlama, briefly)
+        // leave their questions behind. A control belongs to an earlier slide
+        // when the current slide's heading (the last one on the page) comes
+        // after it, or a "Slide N of M" label closing a finished slide does.
+        // Live regions repeat the label text and don't count. Answer controls
+        // dropped here are still answers, so the autopilot never clicks them.
+        const labels = slideLabelNodes();
+        const lastHead = deepAll(document, 'h1,h2,h3,h4,h5,h6,[role=heading]')
+            .filter((h) => !h.closest('[data-elb-panel]') && visibility(h).visible && h.innerText.trim()).at(-1);
+        const earlier = (id) => {
+            const el = resolve(id);
+            if (!el) return false;
+            if (lastHead && !lastHead.contains(el) && (el.compareDocumentPosition(lastHead) & Node.DOCUMENT_POSITION_FOLLOWING)) return true;
+            return labels.some((n) => el.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING);
+        };
+        const groups = collectQuestions();
+        const questions = groups.filter((q) => !q.options.every((o) => earlier(o.id))).map((q) => {
             const options = q.options.map((o) => ({ id: o.id, name: cleanName(o.name), selected: isSelected(o) }));
             return { prompt: q.prompt, options, answered: options.some((o) => o.selected) };
         });
+        const finished = (c) => earlier(c.id);
         // Quiz controls that aren't a recognised question group: one
         // question, answered once the slide offers Next. The bridge can't
         // tell which options were chosen, so the agent decides each click.
-        const grouped = new Set(questions.flatMap((q) => q.options.map((o) => o.id)));
-        const loose = controls.filter((c) => c.kind === 'answer' && c.visible && !grouped.has(c.id));
+        const grouped = new Set(groups.flatMap((q) => q.options.map((o) => o.id)));
+        const loose = controls.filter((c) => c.kind === 'answer' && c.visible && !grouped.has(c.id) && !finished(c));
         if (loose.length) {
             const canAdvance = controls.some((c) => c.kind === 'advance' && c.visible && !c.faded && !c.obscured && !c.disabled);
             questions.push({
@@ -1749,6 +1778,17 @@
             if (nd.type === 'next') {
                 const seq0 = eventSeq;
                 const r = await act(nd.id);
+                // A slide change can swallow the frame's reply to the click
+                // itself; that's success if the course moved on.
+                if (!r.ok && r.reason === 'frame_no_answer') {
+                    const newSlide = (e) => e.type === 'slide' && e.key !== pg.key;
+                    const changed = events.some((e) => e.seq > seq0 && newSlide(e)) || await nextEvent(newSlide, 6000);
+                    if (changed) {
+                        state.failures = 0;
+                        log('retry', `no reply to "${clip(nd.name, 40)}", but the slide changed; continuing`);
+                        continue;
+                    }
+                }
                 if (!r.ok) return pilotHalt('act_failed', pg, { act: { reason: r.reason, name: nd.name } });
                 // The course announced another slide but hasn't rendered it
                 // yet, and the old Next button can still be clicked: wait for
