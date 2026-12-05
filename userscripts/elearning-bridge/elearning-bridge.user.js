@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.12
+// @version      0.3.13
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -76,7 +76,7 @@
     const settingsLib = globalThis.jcSettings;
     const notifications = globalThis.jcNotifications;
 
-    const VERSION = '0.3.12';
+    const VERSION = '0.3.13';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
@@ -1261,10 +1261,14 @@
     // restarts. Other messages stay until dismissed.
     let modalKind = null;
     const RESOLVED_BY = { input: 'answer', confirm: 'confirm' };
-    function closeResolvedNotice(needsType, { restart = false } = {}) {
+    function closeResolvedNotice(needsType, { restart = false, resumed = false } = {}) {
         if (!modal?.open) return;
-        if (!(modalKind in RESOLVED_BY) && !(restart && modalKind === 'stopped')) return;
-        if (!restart && needsType === RESOLVED_BY[modalKind]) return;
+        if (resumed) {
+            if (modalKind !== 'paused') return;
+        } else {
+            if (!(modalKind in RESOLVED_BY) && !(restart && modalKind === 'stopped')) return;
+            if (!restart && needsType === RESOLVED_BY[modalKind]) return;
+        }
         try {
             modal.close();
         } catch { /* already gone */ }
@@ -1346,8 +1350,10 @@
         let [r] = await request('act', { ...base, id, action }, frameId, { timeout: timeout + 3000 });
         if (!r) return finishAct({ ok: false, reason: 'frame_no_answer' }, id, action);
         if (!r.ok || r.dryRun || action !== 'click') {
+            // A locked control (disabled while the course plays feedback or
+            // loads) was never clicked, so it isn't a failure.
             if (r.ok) state.failures = 0;
-            else if (!POLICY_REASONS.has(r.reason)) state.failures++;
+            else if (!POLICY_REASONS.has(r.reason) && r.reason !== 'disabled') state.failures++;
             return finishAct(r, id, action);
         }
         let changed = r.changed;
@@ -1417,6 +1423,7 @@
         store.set('paused', false);
         store.set('pauseReason', '');
         log('resume', 'resumed');
+        closeResolvedNotice(undefined, { resumed: true });
     }
 
     function setDryRun(on) {
