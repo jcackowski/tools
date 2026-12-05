@@ -31,9 +31,11 @@ In the Violentmonkey menu on the player page. Changes apply in every frame witho
 
 It never clicks gated controls, and answers only through `__elb.answer()`, which needs Auto answer on.
 
+When a slide shows no slide number yet, the autopilot opens the course's navigation menu once, reads which lesson is marked current, and closes it again. It clicks only the menu's toggle and close controls. After two failed attempts it stops trying for the session.
+
 ## Course record
 
-Each course gets a record in the script's storage, so it survives reloads, closed tabs and browser restarts: per slide, the text, caption-track transcripts, screen-reader announcements, questions and options, the answer chosen (by you or the agent) and the result the course announced. No URLs, cookies or tokens are stored. `__elb.record()` lists it, `__elb.search(text)` finds passages, `__elb.clearRecord()` deletes it.
+Each course gets a record in the script's storage, so it survives reloads, closed tabs and browser restarts: the chapter outline from the course menu, and per slide, its chapter and lesson, the text, caption-track transcripts, screen-reader announcements, questions and options, the answer chosen (by you or the agent) and the result the course announced. No URLs, cookies or tokens are stored. `__elb.record()` lists it, `__elb.search(text)` finds passages, `__elb.clearRecord()` deletes it.
 
 Notifications fire when the bridge pauses (except from the panel), when a gated control needs confirmation, when the course reports completion, and when the agent calls `__elb.notify()`. The same message is not repeated within 30 seconds.
 
@@ -52,6 +54,7 @@ All calls are async and return plain objects.
 | `__elb.events({ since, wait, types })` | Events after number `since`: `slide`, `needs`, `answered`, `feedback`, `announce`, `media`, `autopilot`, `complete`, `error`. With `wait` (ms, up to 40000) it waits for the next one. |
 | `__elb.autopilot.start()` / `stop()` / `status()` / `wait({ timeout })` | Runs the autopilot. `wait` returns when it stops (or at the timeout) with the stop details. |
 | `__elb.answer(id)` | Clicks an answer option (Auto answer must be on), returns the choice and the course's feedback (`correct`, `incorrect`, `unknown`), records both, and restarts the autopilot if a question stopped it. |
+| `__elb.toc()` | Opens the course menu if needed, returns the chapters, their visible lessons and the current lesson, stores the outline, and closes the menu again (a menu that was already open stays open). |
 | `__elb.record({ key, full })` / `search(text)` / `clearRecord()` | The course record: summary, one slide, or everything; passages matching some text; delete. |
 | `__elb.snapshot({ full, textMax })` | Per content frame: headings, visible text, controls (id, role, accessible name, kind, disabled, state, rect), media, question groups (including Yes/No toggle buttons), sniffed SCORM progress, and a fingerprint. `full: true` includes hidden controls. |
 | `__elb.act(id, { confirm, answer, timeout })` | Clicks a control, waits for the DOM to change and settle, and retries once with keyboard activation if nothing changed. |
@@ -80,5 +83,5 @@ Enforced inside the frame that owns the element, whatever the caller asks:
 - Clicks are synthetic (`isTrusted: false`). Content that ignores synthetic events needs a real click at the `rect` the bridge reports; when an action has no effect the result includes `coordinateFallback`. The rect ignores CSS transforms on iframes. Close the in-page message first (`dismiss()`): while it is open, real clicks land on it.
 - `play()` can be refused by the browser's autoplay policy (`play_blocked`); clicking the player's own play control usually works instead.
 - Answer and gated detection rely on roles and button wording. Check the first few pages in dry run.
-- Slide numbers come from "Slide N of M" text (EasyLlama); other players get a slide key from the heading and text.
+- Slide numbers come from "Slide N of M" text or its screen-reader announcement (EasyLlama). Until one appears, a slide is keyed by its menu lesson, or failing that its heading, and the entry is merged once the number shows.
 - Accessible names can include text that is only for screen readers, such as "Incorrect" on an answer button. Confirm results against a screenshot.

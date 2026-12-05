@@ -25,6 +25,7 @@ Drives a course through `window.__elb`, exposed by the E-Learning Bridge userscr
    - **`confirm`**: a gated control (attest, submit, finish, exit). Name it and what it does, and wait for a clear yes in chat. Then `__elb.act(stop.needs.id, { confirm: true })` and `__elb.autopilot.start()`. Approval covers that one control.
    - **`unknown`**, **`stuck`**, **`act_failed`**, **`play_failed`**: read `stop.choices`, `stop.text` and `__elb.page()`. Act with `__elb.act(id)` if the next step is clear, then restart. Take a screenshot only if the data doesn't explain it.
    - **`paused`**: the user or three failures paused the bridge. Wait for the user.
+   - **`menu_left_open`**: the course menu wouldn't close. Close it (`__elb.act` on its close control, or one real click), then restart.
    - **`complete`** or the last slide done: report, with `__elb.record()`.
 
 Answer from the course's own content (`stop.related`, `search`, `record`), not general knowledge, and say which slide it came from.
