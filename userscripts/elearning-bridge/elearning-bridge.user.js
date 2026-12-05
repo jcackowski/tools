@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.9
+// @version      0.3.10
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -76,7 +76,7 @@
     const settingsLib = globalThis.jcSettings;
     const notifications = globalThis.jcNotifications;
 
-    const VERSION = '0.3.9';
+    const VERSION = '0.3.10';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
@@ -435,8 +435,11 @@
     // tells apart consecutive slides with the same heading text.
     let announcedSlide = null;
     let completedSlide = null;
-    const firstHeading = () => deepAll(document, 'h1,h2,h3,h4,h5,h6,[role=heading]')
-        .find((h) => !h.closest('[data-elb-panel]') && visibility(h).visible && h.innerText.trim()) || null;
+    const doneAnswers = new WeakSet();
+    const headingsShown = () => deepAll(document, 'h1,h2,h3,h4,h5,h6,[role=heading]')
+        .filter((h) => !h.closest('[data-elb-panel]') && visibility(h).visible && h.innerText.trim());
+    const firstHeading = () => headingsShown()[0] || null;
+    const lastHeading = () => headingsShown().at(-1) || null;
     let liveTimer;
     function scanLive() {
         for (const el of deepAll(document, LIVE_SELECTOR)) {
@@ -450,9 +453,15 @@
             // "Slide complete": the course accepted this slide, including
             // answers the bridge can't see as selected (options moved into
             // another list). Tied to the slide number shown at that moment.
+            // Without a slide number on screen (after a reload), the slide is
+            // identified by its heading element, the last one on the page.
             if (announce && /^slide complete\b/i.test(text)) {
                 const shown = (document.body?.innerText || '').match(/\bSlide (\d+) of \d+\b/i);
-                completedSlide = shown ? shown[1] : null;
+                completedSlide = { n: shown ? shown[1] : null, head: lastHeading() };
+                // Answer controls on the page now belong to a finished slide,
+                // even if the course leaves them on the page afterwards.
+                for (const q of collectQuestions()) for (const o of q.options) { const el = resolve(o.id); if (el) doneAnswers.add(el); }
+                for (const c of collectControls(false)) if (c.kind === 'answer') { const el = resolve(c.id); if (el) doneAnswers.add(el); }
             }
             const sn = announce && text.match(/^Slide (\d+) of (\d+)$/i);
             if (sn) {
@@ -680,11 +689,11 @@
         // Live regions repeat the label text and don't count. Answer controls
         // dropped here are still answers, so the autopilot never clicks them.
         const labels = slideLabelNodes();
-        const lastHead = deepAll(document, 'h1,h2,h3,h4,h5,h6,[role=heading]')
-            .filter((h) => !h.closest('[data-elb-panel]') && visibility(h).visible && h.innerText.trim()).at(-1);
+        const lastHead = lastHeading();
         const earlier = (id) => {
             const el = resolve(id);
             if (!el) return false;
+            if (doneAnswers.has(el)) return true;
             if (lastHead && !lastHead.contains(el) && (el.compareDocumentPosition(lastHead) & Node.DOCUMENT_POSITION_FOLLOWING)) return true;
             return labels.some((n) => el.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING);
         };
@@ -727,7 +736,12 @@
             keyFrom: sm ? 'text' : ann ? 'announcement' : lesson ? 'menu' : title ? 'title' : 'kept',
             lesson,
             title, headings: pt.headings, text: pt.text, asks,
-            needs: needsOf({ questions, controls, media, complete: !!(m && completedSlide === m[1]) }),
+            needs: needsOf({
+                questions, controls, media,
+                complete: !!completedSlide && (m
+                    ? completedSlide.n === m[1]
+                    : !completedSlide.n && !!completedSlide.head?.isConnected && completedSlide.head === lastHead),
+            }),
             questions,
             choices: {
                 advance: group('advance'), media: group('media'), gated: group('gated'), back: group('back'),
