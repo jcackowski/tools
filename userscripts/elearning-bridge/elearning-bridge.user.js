@@ -1,0 +1,726 @@
+// ==UserScript==
+// @name         E-Learning Bridge
+// @namespace    github.com/jcackowski/tools
+// @version      0.1.0
+// @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
+// @author       Jay Cackowski
+// @homepageURL  https://github.com/jcackowski/tools
+// @supportURL   https://github.com/jcackowski/tools/issues
+// @license      MIT
+// @icon         https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/_shared/icon.svg
+// @match        https://*.mygo1.com/play/*
+// @match        https://scorm.go1static.com/*
+// @match        https://*.easyllama.com/*
+// @grant        none
+// @run-at       document-end
+// @inject-into  page
+// @downloadURL  https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/elearning-bridge/elearning-bridge.user.js
+// @updateURL    https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/elearning-bridge/elearning-bridge.user.js
+// ==/UserScript==
+
+/*
+ * How it works
+ * - One copy runs in every matched frame. The copy in the top frame is the
+ *   hub: it exposes `window.__elb` and draws a small control panel. Every
+ *   other copy is a frame agent.
+ * - The hub sends commands down the frame tree with postMessage. Each frame
+ *   relays them to its own child frames and runs the ones addressed to it.
+ * - Replies travel back up one parent at a time. Each parent adds the
+ *   position of the child iframe, so rectangles arrive in top-page viewport
+ *   coordinates.
+ * - Messages are accepted only from ALLOWED_ORIGINS and only in the expected
+ *   direction (commands from the parent, replies from a child frame).
+ * - Safety rules are enforced in the frame that owns the element:
+ *   answer choices are never clicked, gated controls (attest, submit,
+ *   finish, ...) need `confirm: true`, nothing runs while paused, and dry
+ *   run only describes what would happen.
+ * - Nothing reads cookies, storage of the course frames, or URL query
+ *   strings. Frame URLs are reported as origin + path only.
+ */
+
+(() => {
+    'use strict';
+
+    const NS = 'elb:v1';
+    const ALLOWED_ORIGINS = [
+        /^https:\/\/[\w-]+\.mygo1\.com$/,
+        /^https:\/\/scorm\.go1static\.com$/,
+        /^https:\/\/([\w-]+\.)?easyllama\.com$/,
+    ];
+    const GATED = /\b(attest\w*|certif\w*|acknowledg\w*|i agree|agree|e-?sign\w*|signature|submit\w*|finish\w*|complete (the )?(course|training)|exit|confirm\w*|check( my)? answers?)\b/i;
+    const ADVANCE = /^(next|continue|start|begin|resume|proceed|let'?s go)\b|^[→›»>]$/i;
+    const BACK = /^(back|previous|prev)\b|^[←‹«<]$/i;
+    const STATE_CLASS = /complete|visited|done|viewed|watched|active|current|locked|disabled|correct|incorrect|selected/i;
+    const CMI_KEYS = [
+        'cmi.core.lesson_status', 'cmi.completion_status', 'cmi.success_status',
+        'cmi.progress_measure', 'cmi.core.lesson_location', 'cmi.location',
+        'cmi.core.score.raw', 'cmi.score.scaled',
+    ];
+    const CONTROL_SELECTOR = [
+        'button', 'a[href]', 'input:not([type=hidden])', 'select', 'textarea', 'summary',
+        '[role=button]', '[role=link]', '[role=tab]', '[role=radio]', '[role=checkbox]',
+        '[role=menuitem]', '[role=option]', '[role=switch]', '[role=slider]',
+        '[tabindex]:not([tabindex="-1"])', '[onclick]',
+    ].join(',');
+    const POLICY_REASONS = new Set(['answer_requires_user', 'needs_confirmation', 'paused']);
+    const ANSWER_ROLES = new Set(['radio', 'checkbox', 'option', 'menuitemradio', 'menuitemcheckbox', 'switch']);
+
+    const IS_TOP = window.top === window;
+    const FRAME_ID = Math.random().toString(36).slice(2, 8);
+    const HERE = location.origin + location.pathname;
+    const okOrigin = (o) => ALLOWED_ORIGINS.some((r) => r.test(o));
+    const clip = (s, n = 160) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
+
+    // ---------- DOM inspection (runs in every frame) ----------
+
+    function deepAll(root, sel, out = []) {
+        out.push(...root.querySelectorAll(sel));
+        for (const el of root.querySelectorAll('*')) {
+            if (el.shadowRoot) deepAll(el.shadowRoot, sel, out);
+        }
+        return out;
+    }
+
+    const elIds = new WeakMap();
+    const elById = new Map();
+    let seq = 0;
+    function idOf(el) {
+        let n = elIds.get(el);
+        if (!n) {
+            n = ++seq;
+            elIds.set(el, n);
+        }
+        elById.set(n, new WeakRef(el));
+        return `${FRAME_ID}:${n}`;
+    }
+    function resolve(id) {
+        const [fid, n] = String(id).split(':');
+        if (fid !== FRAME_ID) return null;
+        const el = elById.get(Number(n))?.deref();
+        return el && el.isConnected ? el : null;
+    }
+
+    function accName(el) {
+        const root = el.getRootNode();
+        const by = el.getAttribute('aria-labelledby');
+        if (by) {
+            const t = by.split(/\s+/).map((i) => (root.getElementById?.(i) || document.getElementById(i))?.textContent || '').join(' ');
+            if (t.trim()) return clip(t);
+        }
+        const al = el.getAttribute('aria-label');
+        if (al) return clip(al);
+        if (el.labels?.length) return clip([...el.labels].map((l) => l.innerText).join(' '));
+        const t = (el.innerText || (el.tagName === 'INPUT' ? '' : el.value) || '').trim();
+        if (t) return clip(t);
+        return clip(el.getAttribute('title') || el.getAttribute('alt') || el.querySelector?.('img[alt]')?.alt
+            || el.getAttribute('placeholder') || (el.tagName === 'INPUT' ? el.value : ''));
+    }
+
+    function roleOf(el) {
+        const r = el.getAttribute('role');
+        if (r) return r.split(/\s+/)[0];
+        const t = el.tagName.toLowerCase();
+        if (t === 'a') return 'link';
+        if (t === 'button' || t === 'summary') return 'button';
+        if (t === 'select') return 'combobox';
+        if (t === 'textarea') return 'textbox';
+        if (t === 'video' || t === 'audio') return t;
+        if (t === 'input') {
+            const ty = (el.type || 'text').toLowerCase();
+            return { radio: 'radio', checkbox: 'checkbox', button: 'button', submit: 'button', reset: 'button', image: 'button', range: 'slider' }[ty] || 'textbox';
+        }
+        return el.hasAttribute('tabindex') ? 'focusable' : 'clickable';
+    }
+
+    function visibility(el) {
+        const r = el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) return { visible: false };
+        const shown = el.checkVisibility
+            ? el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+            : getComputedStyle(el).visibility !== 'hidden';
+        if (!shown || el.closest('[aria-hidden="true"],[inert]')) return { visible: false };
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        const inView = cx >= 0 && cy >= 0 && cx < innerWidth && cy < innerHeight;
+        let obscured = false;
+        if (inView) {
+            const root = el.getRootNode();
+            const hit = (root.elementFromPoint ? root : document).elementFromPoint(cx, cy);
+            obscured = !!hit && hit !== el && !el.contains(hit) && !hit.contains(el);
+        }
+        return {
+            visible: true, inView, obscured,
+            rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
+        };
+    }
+
+    function isDisabled(el) {
+        return !!(el.disabled || el.closest('[aria-disabled="true"],fieldset[disabled]')
+            || getComputedStyle(el).pointerEvents === 'none');
+    }
+
+    function stateOf(el) {
+        const s = {};
+        for (const a of ['aria-checked', 'aria-pressed', 'aria-expanded', 'aria-selected', 'aria-current']) {
+            const v = el.getAttribute(a);
+            if (v !== null) s[a.slice(5)] = v;
+        }
+        if (el.tagName === 'INPUT' && /radio|checkbox/i.test(el.type)) s.checked = String(el.checked);
+        const hints = [...el.classList].filter((c) => STATE_CLASS.test(c));
+        if (hints.length) s.classHints = hints.slice(0, 6);
+        return s;
+    }
+
+    function kindOf(el, role, name) {
+        if (ANSWER_ROLES.has(role) || el.closest('[role=radiogroup],[role=listbox],[role=group][aria-label*="answer" i]')) return 'answer';
+        if (GATED.test(name)) return 'gated';
+        if (ADVANCE.test(name)) return 'advance';
+        if (BACK.test(name)) return 'back';
+        if (/\b(play|replay|watch)\b/i.test(name)) return 'media';
+        return 'other';
+    }
+
+    function describe(el) {
+        const role = roleOf(el);
+        const name = accName(el);
+        return {
+            id: idOf(el), role, name, kind: kindOf(el, role, name),
+            disabled: isDisabled(el), state: stateOf(el), ...visibility(el),
+        };
+    }
+
+    function collectControls(includeHidden) {
+        const seen = new Set();
+        const out = [];
+        for (const el of deepAll(document, CONTROL_SELECTOR)) {
+            if (seen.has(el) || el.closest('[data-elb-panel]')) continue;
+            seen.add(el);
+            const d = describe(el);
+            if (d.visible || includeHidden) out.push(d);
+        }
+        // Irregular widgets: clickable-looking elements with no semantics.
+        let extra = 0;
+        for (const el of deepAll(document, 'div,span,li,img,svg,p')) {
+            if (extra >= 80) break;
+            if (seen.has(el) || el.closest('[data-elb-panel]') || el.closest(CONTROL_SELECTOR)) continue;
+            if (getComputedStyle(el).cursor !== 'pointer') continue;
+            if (el.parentElement && getComputedStyle(el.parentElement).cursor === 'pointer') continue;
+            const d = describe(el);
+            if (!d.visible) continue;
+            d.role = 'pointer-only';
+            out.push(d);
+            extra++;
+        }
+        return out;
+    }
+
+    const endedSeen = new WeakSet();
+    document.addEventListener('ended', (e) => endedSeen.add(e.target), true);
+
+    function mediaInfo(m) {
+        let covered = 0;
+        for (let i = 0; i < m.played.length; i++) covered += m.played.end(i) - m.played.start(i);
+        const d = Number.isFinite(m.duration) ? m.duration : null;
+        return {
+            id: idOf(m), tag: m.tagName.toLowerCase(), paused: m.paused, ended: m.ended,
+            endedEvent: endedSeen.has(m), muted: m.muted, t: +m.currentTime.toFixed(1),
+            duration: d && +d.toFixed(1), playedPct: d ? Math.round((100 * covered) / d) : null,
+            readyState: m.readyState, ...visibility(m),
+        };
+    }
+
+    function collectQuestions() {
+        const groups = new Map();
+        for (const el of deepAll(document, 'input[type=radio],input[type=checkbox],[role=radio],[role=checkbox],[role=option]')) {
+            const box = el.closest('fieldset,[role=radiogroup],[role=listbox],[role=group]') || el.form || el.parentElement?.parentElement;
+            const key = box || el;
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(el);
+        }
+        const out = [];
+        for (const [box, els] of groups) {
+            const vis = els.filter((e) => visibility(e).visible || visibility(e.closest('label') || e).visible);
+            if (!vis.length) continue;
+            const prompt = clip(box.querySelector?.('legend')?.innerText || box.getAttribute?.('aria-label')
+                || box.previousElementSibling?.innerText || '', 400);
+            out.push({
+                prompt,
+                options: vis.map((e) => ({ id: idOf(e), name: accName(e), state: stateOf(e) })),
+            });
+        }
+        return out;
+    }
+
+    function pageText(max) {
+        const headings = deepAll(document, 'h1,h2,h3,h4,h5,h6,[role=heading]')
+            .filter((h) => visibility(h).visible).map((h) => clip(h.innerText, 200)).filter(Boolean);
+        const text = (document.body?.innerText || '').replace(/\n{3,}/g, '\n\n').trim();
+        return { headings: headings.slice(0, 30), text: text.slice(0, max), textLength: text.length };
+    }
+
+    function hash(s) {
+        let h = 5381;
+        for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+        return (h >>> 0).toString(36);
+    }
+
+    function fingerprint() {
+        const { headings, text } = pageText(600);
+        const ctl = collectControls(false).map((c) => `${c.name}|${c.disabled}|${JSON.stringify(c.state)}`).join(';');
+        const med = [...document.querySelectorAll('video,audio')].map((m) => `${m.paused}|${m.ended}`).join(';');
+        return hash(headings.join('|') + text + ctl + med);
+    }
+
+    let lastMutation = Date.now();
+    new MutationObserver(() => { lastMutation = Date.now(); })
+        .observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+
+    function frameSnapshot({ full = false, textMax = 3000 } = {}) {
+        return {
+            frameId: FRAME_ID, url: HERE, isTop: IS_TOP, title: clip(document.title, 120),
+            fingerprint: fingerprint(), ...pageText(textMax),
+            controls: collectControls(full),
+            media: [...deepAll(document, 'video,audio')].map(mediaInfo),
+            questions: collectQuestions(),
+            progress: { ...cmi },
+            msSinceMutation: Date.now() - lastMutation,
+        };
+    }
+
+    // Resolves when the frame's fingerprint differs from `before` and the DOM
+    // has been quiet for `quiet` ms, or with `false` at `timeout`.
+    function waitChange(before, timeout = 8000, quiet = 400) {
+        return new Promise((res) => {
+            let done = false;
+            let qt;
+            const finish = (changed) => {
+                if (done) return;
+                done = true;
+                mo.disconnect();
+                clearTimeout(qt);
+                clearTimeout(tt);
+                res(changed);
+            };
+            const check = () => {
+                clearTimeout(qt);
+                qt = setTimeout(() => { if (fingerprint() !== before) finish(true); }, quiet);
+            };
+            const mo = new MutationObserver(check);
+            mo.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+            const tt = setTimeout(() => finish(fingerprint() !== before), timeout);
+            check();
+        });
+    }
+
+    function waitMediaEnd(m, timeout) {
+        return new Promise((res) => {
+            if (m.ended) return res('ended');
+            const stop = (why) => {
+                m.removeEventListener('ended', onEnd);
+                m.removeEventListener('pause', onPause);
+                clearTimeout(tt);
+                res(why);
+            };
+            const onEnd = () => stop('ended');
+            const onPause = () => { if (!m.ended) stop('paused'); };
+            m.addEventListener('ended', onEnd);
+            m.addEventListener('pause', onPause);
+            const tt = setTimeout(() => stop('timeout'), timeout);
+        });
+    }
+
+    function syntheticClick(el) {
+        const r = el.getBoundingClientRect();
+        const opts = { bubbles: true, cancelable: true, composed: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0 };
+        el.dispatchEvent(new PointerEvent('pointerdown', { ...opts, pointerType: 'mouse', isPrimary: true }));
+        el.dispatchEvent(new MouseEvent('mousedown', opts));
+        el.dispatchEvent(new PointerEvent('pointerup', { ...opts, pointerType: 'mouse', isPrimary: true }));
+        el.dispatchEvent(new MouseEvent('mouseup', opts));
+        el.click();
+    }
+
+    function keyboardActivate(el) {
+        el.focus({ preventScroll: true });
+        for (const key of ['Enter', ' ']) {
+            const o = { key, code: key === ' ' ? 'Space' : 'Enter', bubbles: true, cancelable: true, composed: true };
+            el.dispatchEvent(new KeyboardEvent('keydown', o));
+            el.dispatchEvent(new KeyboardEvent('keyup', o));
+        }
+    }
+
+    function scrollToEnd() {
+        const scrollers = deepAll(document, '*').filter((e) => e.scrollHeight > e.clientHeight + 20
+            && /(auto|scroll)/.test(getComputedStyle(e).overflowY));
+        const se = document.scrollingElement;
+        if (se) se.scrollTop = se.scrollHeight;
+        for (const s of scrollers) s.scrollTop = s.scrollHeight;
+        return scrollers.length + (se ? 1 : 0);
+    }
+
+    async function frameAct({ id, action = 'click', method = 'pointer', confirm = false, dryRun = false, paused = false, timeout = 8000 }) {
+        if (paused) return { ok: false, reason: 'paused' };
+        if (action === 'scrollEnd') {
+            if (dryRun) return { ok: true, dryRun: true, would: 'scrollEnd' };
+            const before = fingerprint();
+            const n = scrollToEnd();
+            return { ok: true, scrolled: n, changed: await waitChange(before, Math.min(timeout, 3000)) };
+        }
+        const el = resolve(id);
+        if (!el) return { ok: false, reason: 'stale_element' };
+        const target = el.matches('video,audio') ? mediaInfo(el) : describe(el);
+        if (action === 'click' && target.kind === 'answer') return { ok: false, reason: 'answer_requires_user', target };
+        if (target.kind === 'gated' && !confirm) return { ok: false, reason: 'needs_confirmation', target };
+        if (action === 'click' && target.disabled) return { ok: false, reason: 'disabled', target };
+        if (dryRun) return { ok: true, dryRun: true, would: action, method, target };
+
+        el.scrollIntoView({ block: 'center', inline: 'center' });
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const before = fingerprint();
+
+        if (action === 'play') {
+            if (!el.matches('video,audio')) return { ok: false, reason: 'not_media', target };
+            try {
+                await el.play();
+            } catch (err) {
+                return { ok: false, reason: 'play_blocked', error: String(err?.name || err), target: mediaInfo(el) };
+            }
+            return { ok: true, media: mediaInfo(el) };
+        }
+        if (action === 'waitMedia') {
+            if (!el.matches('video,audio')) return { ok: false, reason: 'not_media', target };
+            const why = await waitMediaEnd(el, timeout);
+            return { ok: why === 'ended', reason: why, media: mediaInfo(el) };
+        }
+        if (action === 'focus') {
+            el.focus();
+            return { ok: true, target: describe(el) };
+        }
+        if (action !== 'click') return { ok: false, reason: 'unknown_action' };
+
+        if (method === 'keyboard') keyboardActivate(el);
+        else syntheticClick(el);
+        const changed = await waitChange(before, timeout);
+        return { ok: true, changed, method, target: el.isConnected ? describe(el) : target };
+    }
+
+    // ---------- SCORM progress sniffing (experimental) ----------
+
+    const cmi = {};
+    window.addEventListener('message', (e) => {
+        if (!okOrigin(e.origin) || e.data?.ns === NS) return;
+        let s;
+        try {
+            s = typeof e.data === 'string' ? e.data : JSON.stringify(e.data);
+        } catch {
+            return;
+        }
+        if (!s || s.length > 50000 || !s.includes('cmi.')) return;
+        for (const k of CMI_KEYS) {
+            const m = s.match(new RegExp(`${k.replace(/\./g, '\\.')}["'\\s,:=]+["']?([\\w.\\- ]{1,40})`));
+            if (m) cmi[k] = m[1].trim();
+        }
+    });
+
+    // ---------- Messaging ----------
+
+    function relayDown(msg) {
+        for (let i = 0; i < window.frames.length; i++) {
+            try {
+                window.frames[i].postMessage(msg, '*');
+            } catch { /* frame gone */ }
+        }
+    }
+
+    function sendUp(msg) {
+        if (IS_TOP) hubReceive(msg, { x: 0, y: 0 });
+        else window.parent.postMessage(msg, '*');
+    }
+
+    async function handleCommand(msg) {
+        const { cmd, args = {}, reqId } = msg;
+        let payload;
+        try {
+            if (cmd === 'ping') payload = { url: HERE };
+            else if (cmd === 'snapshot') payload = frameSnapshot(args);
+            else if (cmd === 'act') payload = await frameAct(args);
+            else if (cmd === 'waitChange') payload = { changed: await waitChange(args.before ?? fingerprint(), args.timeout) };
+            else payload = { ok: false, reason: 'unknown_command' };
+        } catch (err) {
+            payload = { ok: false, reason: 'exception', error: String(err?.message || err) };
+        }
+        sendUp({ ns: NS, dir: 'up', reqId, frameId: FRAME_ID, payload, offset: { x: 0, y: 0 } });
+    }
+
+    function childIframeFor(source) {
+        return deepAll(document, 'iframe,frame').find((f) => {
+            try {
+                return f.contentWindow === source;
+            } catch {
+                return false;
+            }
+        });
+    }
+
+    window.addEventListener('message', (e) => {
+        const d = e.data;
+        if (!d || d.ns !== NS || !okOrigin(e.origin)) return;
+        if (d.dir === 'down' && !IS_TOP && e.source === window.parent) {
+            relayDown(d);
+            if (d.target === '*' || d.target === FRAME_ID) handleCommand(d);
+        } else if (d.dir === 'up') {
+            const f = childIframeFor(e.source);
+            if (!f) return;
+            const r = f.getBoundingClientRect();
+            const offset = { x: d.offset.x + r.left + f.clientLeft, y: d.offset.y + r.top + f.clientTop };
+            if (IS_TOP) hubReceive(d, offset);
+            else window.parent.postMessage({ ...d, offset }, '*');
+        }
+    });
+
+    if (!IS_TOP) {
+        sendUp({ ns: NS, dir: 'up', reqId: 'hello', frameId: FRAME_ID, payload: { url: HERE }, offset: { x: 0, y: 0 } });
+        return;
+    }
+
+    // ---------- Hub (top frame only) ----------
+
+    const store = {
+        get(k, d) {
+            try {
+                return JSON.parse(sessionStorage.getItem(`elb:${k}`)) ?? d;
+            } catch {
+                return d;
+            }
+        },
+        set(k, v) {
+            try {
+                sessionStorage.setItem(`elb:${k}`, JSON.stringify(v));
+            } catch { /* storage full or blocked */ }
+        },
+    };
+
+    const state = {
+        paused: store.get('paused', false),
+        pauseReason: store.get('pauseReason', ''),
+        dryRun: store.get('dryRun', false),
+        failures: 0,
+    };
+    const logEntries = store.get('log', []);
+    const frames = new Map();
+    const pending = new Map();
+    const transcript = new Map();
+
+    function log(type, msg, data) {
+        const entry = { t: new Date().toISOString(), type, msg, ...(data ? { data } : {}) };
+        logEntries.push(entry);
+        if (logEntries.length > 500) logEntries.splice(0, logEntries.length - 500);
+        store.set('log', logEntries);
+        renderPanel(entry);
+        return entry;
+    }
+
+    function shiftRects(payload, off) {
+        const shift = (o) => {
+            if (o?.rect) o.rect = { ...o.rect, x: o.rect.x + Math.round(off.x), y: o.rect.y + Math.round(off.y) };
+        };
+        payload.controls?.forEach(shift);
+        payload.media?.forEach(shift);
+        shift(payload.target);
+        shift(payload.media);
+        return payload;
+    }
+
+    function hubReceive(d, offset) {
+        if (d.frameId !== FRAME_ID) frames.set(d.frameId, { url: d.payload?.url ?? frames.get(d.frameId)?.url, seen: Date.now(), offset });
+        if (d.reqId === 'hello') return;
+        const p = pending.get(d.reqId);
+        if (!p) return;
+        p.replies.push({ frameId: d.frameId, offset, ...shiftRects(d.payload, offset) });
+        if (p.until?.(d.payload) || (p.expected && p.replies.length >= p.expected)) p.done();
+    }
+
+    function request(cmd, args = {}, target = '*', { timeout = 2500, until } = {}) {
+        const reqId = Math.random().toString(36).slice(2);
+        const msg = { ns: NS, dir: 'down', reqId, cmd, args, target };
+        return new Promise((res) => {
+            const p = { replies: [], until, expected: target === '*' ? frames.size + 1 : 1 };
+            p.done = () => {
+                clearTimeout(p.timer);
+                pending.delete(reqId);
+                res(p.replies);
+            };
+            p.timer = setTimeout(p.done, timeout);
+            pending.set(reqId, p);
+            relayDown(msg);
+            if (target === '*' || target === FRAME_ID) handleCommand(msg);
+        });
+    }
+
+    function pruneFrames(replies) {
+        const live = new Set(replies.map((r) => r.frameId));
+        for (const id of frames.keys()) if (!live.has(id)) frames.delete(id);
+    }
+
+    async function snapshot({ full = false, textMax = 3000, includeHost = false } = {}) {
+        const replies = await request('snapshot', { full, textMax });
+        pruneFrames(replies);
+        const content = replies.filter((r) => includeHost || !r.isTop);
+        for (const r of content) {
+            if (r.text && !transcript.has(r.fingerprint)) transcript.set(r.fingerprint, { headings: r.headings, text: r.text });
+        }
+        return {
+            at: new Date().toISOString(),
+            paused: state.paused, pauseReason: state.pauseReason, dryRun: state.dryRun,
+            viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
+            fingerprint: hash(content.map((r) => r.fingerprint).sort().join('|')),
+            frames: content,
+        };
+    }
+
+    async function combinedFingerprint() {
+        const replies = await request('snapshot', { textMax: 600 });
+        return hash(replies.filter((r) => !r.isTop).map((r) => r.fingerprint).sort().join('|'));
+    }
+
+    async function act(id, { action = 'click', confirm = false, timeout = 8000 } = {}) {
+        const frameId = String(id).split(':')[0];
+        const base = { paused: state.paused, dryRun: state.dryRun, confirm, timeout };
+        if (state.paused) {
+            log('refused', `paused: ${state.pauseReason}`, { id, action });
+            return { ok: false, reason: 'paused', pauseReason: state.pauseReason };
+        }
+        const before = action === 'click' ? await combinedFingerprint() : null;
+        let [r] = await request('act', { ...base, id, action }, frameId, { timeout: timeout + 3000 });
+        if (!r) return finishAct({ ok: false, reason: 'frame_no_answer' }, id, action);
+        if (!r.ok || r.dryRun || action !== 'click') {
+            if (r.ok) state.failures = 0;
+            else if (!POLICY_REASONS.has(r.reason)) state.failures++;
+            return finishAct(r, id, action);
+        }
+        let changed = r.changed || (await combinedFingerprint()) !== before;
+        if (!changed) {
+            log('retry', 'no visible effect, trying keyboard activation', { id });
+            [r] = await request('act', { ...base, id, action, method: 'keyboard' }, frameId, { timeout: timeout + 3000 });
+            changed = !!r && (r.changed || (await combinedFingerprint()) !== before);
+        }
+        if (!r) return finishAct({ ok: false, reason: 'frame_no_answer' }, id, action);
+        if (!changed) {
+            state.failures++;
+            r = { ...r, ok: false, reason: 'no_effect', coordinateFallback: r.target?.rect };
+        } else {
+            state.failures = 0;
+        }
+        return finishAct({ ...r, changed }, id, action);
+    }
+
+    function finishAct(r, id, action) {
+        if (!r.ok && r.reason === 'frame_no_answer') state.failures++;
+        if (state.failures >= 3 && !state.paused) pause(`${state.failures} consecutive actions failed`);
+        const name = r.target?.name || r.media?.tag || '';
+        const type = r.dryRun ? 'dry-run' : r.ok ? 'action' : POLICY_REASONS.has(r.reason) ? 'blocked' : 'failed';
+        log(type, `${action} "${clip(name, 60)}"${r.reason ? ` (${r.reason})` : ''}`, { id });
+        return r;
+    }
+
+    async function waitForChange({ timeout = 15000 } = {}) {
+        const replies = await request('waitChange', { timeout }, '*', { timeout: timeout + 2000, until: (p) => p.changed });
+        return { changed: replies.some((r) => r.changed) };
+    }
+
+    async function progress() {
+        const replies = await request('snapshot', { textMax: 0 });
+        return Object.assign({}, ...replies.map((r) => r.progress));
+    }
+
+    function pause(reason = 'manual') {
+        state.paused = true;
+        state.pauseReason = reason;
+        store.set('paused', true);
+        store.set('pauseReason', reason);
+        log('pause', reason);
+    }
+
+    function resume() {
+        state.paused = false;
+        state.pauseReason = '';
+        state.failures = 0;
+        store.set('paused', false);
+        store.set('pauseReason', '');
+        log('resume', 'resumed');
+    }
+
+    function setDryRun(on) {
+        state.dryRun = !!on;
+        store.set('dryRun', state.dryRun);
+        log('mode', `dry run ${state.dryRun ? 'on' : 'off'}`);
+    }
+
+    // ---------- Panel ----------
+
+    let panel;
+    function mk(tag, attrs = {}, text = '') {
+        const e = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+        if (text) e.textContent = text;
+        return e;
+    }
+
+    function buildPanel() {
+        const css = `
+            [data-elb-panel]{position:fixed;right:12px;bottom:12px;z-index:2147483647;font:13px/1.4 system-ui,sans-serif;
+                background:#111;color:#f5f5f5;border:1px solid #666;border-radius:8px;padding:8px 10px;max-width:320px;box-shadow:0 2px 10px #0008}
+            [data-elb-panel] button{font:inherit;color:#111;background:#f5f5f5;border:1px solid #f5f5f5;border-radius:4px;padding:2px 8px;margin-right:6px;cursor:pointer}
+            [data-elb-panel] button[aria-pressed="true"]{background:#ffd54f;border-color:#ffd54f}
+            [data-elb-panel] button:focus-visible{outline:2px solid #4fc3f7;outline-offset:2px}
+            [data-elb-panel] p{margin:6px 0 0;word-break:break-word}`;
+        panel = mk('section', { 'data-elb-panel': '', 'aria-label': 'E-Learning Bridge' });
+        const pauseBtn = mk('button', { type: 'button', 'data-elb-pause': '' });
+        const dryBtn = mk('button', { type: 'button', 'data-elb-dry': '', 'aria-pressed': 'false' }, 'Dry run');
+        const row = mk('div', { style: 'margin-top:6px' });
+        row.append(pauseBtn, dryBtn);
+        panel.append(mk('style', {}, css), mk('strong', {}, 'Bridge'), ' ', mk('span', { 'data-elb-status': '' }), row,
+            mk('p', { 'data-elb-last': '', role: 'status', 'aria-live': 'polite' }));
+        pauseBtn.addEventListener('click', () => (state.paused ? resume() : pause('paused from panel')));
+        dryBtn.addEventListener('click', () => setDryRun(!state.dryRun));
+        document.body.append(panel);
+        renderPanel(logEntries.at(-1));
+    }
+
+    function renderPanel(entry) {
+        if (!panel) return;
+        panel.querySelector('[data-elb-status]').textContent = state.paused ? '· paused' : state.dryRun ? '· dry run' : '· active';
+        panel.querySelector('[data-elb-pause]').textContent = state.paused ? 'Resume' : 'Pause';
+        panel.querySelector('[data-elb-dry]').setAttribute('aria-pressed', String(state.dryRun));
+        if (entry) panel.querySelector('[data-elb-last]').textContent = `${entry.type}: ${entry.msg}`;
+    }
+
+    // ---------- Public API ----------
+
+    const api = {
+        version: '0.1.0',
+        status: () => ({
+            paused: state.paused, pauseReason: state.pauseReason, dryRun: state.dryRun,
+            failures: state.failures, frames: [...frames].map(([id, f]) => ({ id, url: f.url, offset: f.offset })),
+            logSize: logEntries.length,
+        }),
+        snapshot,
+        act,
+        play: (id, o = {}) => act(id, { ...o, action: 'play' }),
+        waitMedia: (id, o = {}) => act(id, { timeout: 60000, ...o, action: 'waitMedia' }),
+        scrollEnd: (frameId, o = {}) => act(`${frameId}:0`, { ...o, action: 'scrollEnd' }),
+        waitForChange,
+        progress,
+        pause,
+        resume,
+        setDryRun,
+        log: (n = 30) => logEntries.slice(-n),
+        note: (msg) => log('note', clip(msg, 300)),
+        transcript: () => [...transcript.values()],
+    };
+    window.__elb = api;
+    if (typeof unsafeWindow !== 'undefined') unsafeWindow.__elb = api;
+
+    buildPanel();
+    log('ready', `hub ${FRAME_ID} on ${location.hostname}`);
+    request('ping').then(pruneFrames);
+})();
