@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.1.0
+// @version      0.1.1
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -35,7 +35,8 @@
  *   finish, ...) need `confirm: true`, nothing runs while paused, and dry
  *   run only describes what would happen.
  * - Nothing reads cookies, storage of the course frames, or URL query
- *   strings. Frame URLs are reported as origin + path only.
+ *   strings. Frame URLs are reported as origin + path, with token-like path
+ *   segments redacted.
  */
 
 (() => {
@@ -67,7 +68,10 @@
 
     const IS_TOP = window.top === window;
     const FRAME_ID = Math.random().toString(36).slice(2, 8);
-    const HERE = location.origin + location.pathname;
+    // Path segments that look like tokens or ids (16+ word characters with a
+    // digit) are replaced, since some players carry session tokens in the path.
+    const HERE = location.origin + location.pathname.split('/')
+        .map((seg) => (/^[\w-]{16,}$/.test(seg) && /\d/.test(seg) ? '[redacted]' : seg)).join('/');
     const okOrigin = (o) => ALLOWED_ORIGINS.some((r) => r.test(o));
     const clip = (s, n = 160) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, n);
 
@@ -697,7 +701,7 @@
     // ---------- Public API ----------
 
     const api = {
-        version: '0.1.0',
+        version: '0.1.1',
         status: () => ({
             paused: state.paused, pauseReason: state.pauseReason, dryRun: state.dryRun,
             failures: state.failures, frames: [...frames].map(([id, f]) => ({ id, url: f.url, offset: f.offset })),
