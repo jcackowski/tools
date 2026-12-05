@@ -10,6 +10,10 @@ Open [elearning-bridge.user.js](https://raw.githubusercontent.com/jcackowski/too
 
 To drive it with Claude, copy `skill/SKILL.md` to `~/.claude/skills/elearning-course/SKILL.md`.
 
+## Panel
+
+Starts collapsed in the top-right corner, showing only its state (active, paused or dry run). The + / – button shows or hides Pause, Dry run and the settings. To move it, drag the ⠿ grip, click the grip to jump to the next corner, or focus the grip and press the arrow keys (hold Shift to move further). Position and collapsed state are remembered.
+
 ## Settings
 
 In the Violentmonkey menu on the player page. Changes apply in every frame without a reload.
