@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.7
+// @version      0.3.8
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -76,7 +76,7 @@
     const settingsLib = globalThis.jcSettings;
     const notifications = globalThis.jcNotifications;
 
-    const VERSION = '0.3.7';
+    const VERSION = '0.3.8';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
@@ -1187,8 +1187,24 @@
         try {
             if (modal?.open) modal.close();
             modal = notifications?.showModal({ title, message, theme: 'dark' });
+            modalKind = kind;
         } catch { /* notifications.js unavailable */ }
         return { shown: true };
+    }
+
+    // Question and confirmation messages close by themselves once the slide
+    // no longer needs that (answered, confirmed, moved on) or the autopilot
+    // restarts. Other messages stay until dismissed.
+    let modalKind = null;
+    const RESOLVED_BY = { input: 'answer', confirm: 'confirm' };
+    function closeResolvedNotice(needsType, { restart = false } = {}) {
+        if (!modal?.open) return;
+        if (!(modalKind in RESOLVED_BY) && !(restart && modalKind === 'stopped')) return;
+        if (!restart && needsType === RESOLVED_BY[modalKind]) return;
+        try {
+            modal.close();
+        } catch { /* already gone */ }
+        modalKind = null;
     }
 
     function shiftRects(payload, off) {
@@ -1526,6 +1542,7 @@
         } else if (event === 'needs') {
             currentKey = data.key;
             lastNeeds = data;
+            closeResolvedNotice(data.needs?.type);
             // What the slide needs changes as it reveals content; capture
             // again, at most every 2 s per slide.
             if (Date.now() - (lastCapture.get(data.key) || 0) > 2000) {
@@ -1669,6 +1686,7 @@
         if (pilot.running) return { ok: true, already: true };
         if (state.paused) return { ok: false, reason: 'paused' };
         if (state.dryRun) return { ok: false, reason: 'dry_run' };
+        closeResolvedNotice(undefined, { restart: true });
         pilot.running = true;
         pilot.lastStop = null;
         pilot.repeat = { sig: '', n: 0 };
