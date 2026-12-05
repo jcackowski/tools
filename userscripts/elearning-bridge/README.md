@@ -25,6 +25,8 @@ All calls are async and return plain objects.
 | `__elb.play(id)` / `__elb.waitMedia(id, { timeout })` | Starts a video or audio element / waits for its `ended` event. Reports `playedPct` from the media's played ranges. |
 | `__elb.scrollEnd(frameId)` | Scrolls a frame's scroll containers to the bottom, for pages that unlock on scroll. |
 | `__elb.waitForChange({ timeout })` | Waits until any frame's content changes. |
+| `__elb.waitForControl({ kind, name, timeout })` | Waits until an enabled, uncovered control of that kind (default `advance`) or with a label matching `name` (a regex) appears in a content frame, such as a pause button turning into "Next slide". |
+| `__elb.captions({ mediaId, since })` | Per frame: every cue of each media element's caption, subtitle, description and chapter tracks (native and Video.js), and a live log of caption lines and screen-reader announcements in the order they appeared. `since` skips that many live lines. A disabled track is switched to hidden while its cues load, then back to disabled. |
 | `__elb.progress()` | SCORM values seen in `postMessage` traffic (`cmi.core.lesson_status` and similar). Experimental. |
 | `__elb.pause(reason)` / `resume()` / `setDryRun(bool)` | Same as the panel buttons. |
 | `__elb.log(n)` / `note(text)` / `transcript()` | Action log (last 500 entries, kept for the tab session), free-text notes, and every distinct page's text seen so far. |

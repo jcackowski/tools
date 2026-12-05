@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.1.1
+// @version      0.1.3
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -229,8 +229,95 @@
             id: idOf(m), tag: m.tagName.toLowerCase(), paused: m.paused, ended: m.ended,
             endedEvent: endedSeen.has(m), muted: m.muted, t: +m.currentTime.toFixed(1),
             duration: d && +d.toFixed(1), playedPct: d ? Math.round((100 * covered) / d) : null,
-            readyState: m.readyState, ...visibility(m),
+            readyState: m.readyState, tracks: tracksOf(m).map(trackSummary), ...visibility(m),
         };
+    }
+
+    // ---------- Captions and transcripts ----------
+
+    const CAPTION_KINDS = new Set(['captions', 'subtitles', 'descriptions', 'chapters']);
+
+    function trackSummary(t) {
+        return { kind: t.kind, label: clip(t.label, 60), language: t.language, mode: t.mode, cues: t.cues ? t.cues.length : null };
+    }
+
+    // Native tracks plus Video.js tracks, which Video.js keeps separately
+    // when it emulates text tracks.
+    function tracksOf(m) {
+        const all = new Set([...(m.textTracks || [])]);
+        try {
+            const host = m.closest('.video-js');
+            const player = host && (host.player || window.videojs?.getPlayer?.(host));
+            const list = player?.textTracks?.();
+            for (let i = 0; i < (list?.length || 0); i++) all.add(list[i]);
+        } catch { /* no Video.js player */ }
+        return [...all].filter((t) => CAPTION_KINDS.has(t.kind));
+    }
+
+    function waitCues(m, t, timeout) {
+        return new Promise((res) => {
+            const trackEl = [...m.querySelectorAll('track')].find((e) => e.track === t);
+            if (t.cues?.length || trackEl?.readyState >= 2) return res();
+            const done = () => {
+                clearTimeout(tt);
+                trackEl?.removeEventListener('load', done);
+                trackEl?.removeEventListener('error', done);
+                t.removeEventListener?.('loadeddata', done);
+                res();
+            };
+            trackEl?.addEventListener('load', done);
+            trackEl?.addEventListener('error', done);
+            t.addEventListener?.('loadeddata', done);
+            const tt = setTimeout(done, timeout);
+        });
+    }
+
+    // Reads every cue of every caption-like track. A disabled track is
+    // switched to hidden (loaded, not displayed) while reading, then back.
+    async function readCaptions(m, timeout = 4000) {
+        const out = [];
+        for (const t of tracksOf(m)) {
+            const before = t.mode;
+            if (before === 'disabled') t.mode = 'hidden';
+            await waitCues(m, t, timeout);
+            const cues = t.cues
+                ? Array.from({ length: t.cues.length }, (_, i) => t.cues[i]).map((c) => ({
+                    start: +c.startTime.toFixed(1), end: +c.endTime.toFixed(1),
+                    text: clip(String(c.text || '').replace(/<[^>]+>/g, ''), 500),
+                }))
+                : [];
+            if (before === 'disabled') t.mode = 'disabled';
+            out.push({ ...trackSummary(t), mode: before, cues });
+        }
+        return out;
+    }
+
+    // Live log of caption lines and screen-reader announcements as they
+    // appear, so lines shown between snapshots aren't lost.
+    const LIVE_ANNOUNCE = '[aria-live]:not([aria-live="off"]),[role=status],[role=alert]';
+    const LIVE_SELECTOR = `.vjs-text-track-display,[class*="caption" i],[class*="subtitle" i],${LIVE_ANNOUNCE}`;
+    const liveLines = [];
+    const liveLast = new WeakMap();
+    let liveTimer;
+    function scanLive() {
+        for (const el of deepAll(document, LIVE_SELECTOR)) {
+            if (el.closest('[data-elb-panel]') || el.parentElement?.closest(LIVE_SELECTOR)) continue;
+            const announce = el.matches(LIVE_ANNOUNCE);
+            if (!announce && !visibility(el).visible) continue;
+            const text = clip(el.innerText || el.textContent, 500);
+            if (!text || liveLast.get(el) === text) continue;
+            liveLast.set(el, text);
+            if (liveLines.at(-1)?.text === text) continue;
+            liveLines.push({ t: new Date().toISOString(), source: announce ? 'announcement' : 'caption', text });
+            if (liveLines.length > 1000) liveLines.shift();
+        }
+    }
+    if (!IS_TOP) {
+        new MutationObserver(() => {
+            clearTimeout(liveTimer);
+            liveTimer = setTimeout(scanLive, 100);
+        }).observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+        scanLive();
     }
 
     function collectQuestions() {
@@ -312,6 +399,41 @@
             const mo = new MutationObserver(check);
             mo.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
             const tt = setTimeout(() => finish(fingerprint() !== before), timeout);
+            check();
+        });
+    }
+
+    function findControl(kind, nameRe) {
+        return collectControls(false).find((c) => !c.disabled && !c.obscured
+            && (!kind || c.kind === kind) && (!nameRe || nameRe.test(c.name))) || null;
+    }
+
+    // Resolves with the first enabled, unobscured control matching `kind`
+    // and/or `name` (a case-insensitive regex source), checked after each
+    // burst of DOM mutations, or with null at `timeout`.
+    function waitControl({ kind, name, timeout = 30000 } = {}) {
+        const re = name ? new RegExp(name, 'i') : null;
+        return new Promise((res) => {
+            let done = false;
+            let qt;
+            const finish = (hit) => {
+                if (done) return;
+                done = true;
+                mo.disconnect();
+                clearTimeout(qt);
+                clearTimeout(tt);
+                res(hit);
+            };
+            const check = () => {
+                clearTimeout(qt);
+                qt = setTimeout(() => {
+                    const hit = findControl(kind, re);
+                    if (hit) finish(hit);
+                }, 150);
+            };
+            const mo = new MutationObserver(check);
+            mo.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+            const tt = setTimeout(() => finish(findControl(kind, re)), timeout);
             check();
         });
     }
@@ -448,6 +570,15 @@
             else if (cmd === 'snapshot') payload = frameSnapshot(args);
             else if (cmd === 'act') payload = await frameAct(args);
             else if (cmd === 'waitChange') payload = { changed: await waitChange(args.before ?? fingerprint(), args.timeout) };
+            else if (cmd === 'captions') {
+                const media = args.mediaId ? [resolve(args.mediaId)].filter(Boolean) : deepAll(document, 'video,audio');
+                const tracks = [];
+                for (const m of media) tracks.push({ mediaId: idOf(m), tag: m.tagName.toLowerCase(), tracks: await readCaptions(m) });
+                payload = { url: HERE, tracks, live: liveLines.slice(args.since || 0), liveTotal: liveLines.length };
+            } else if (cmd === 'waitControl') {
+                const control = IS_TOP ? null : await waitControl(args);
+                payload = { found: !!control, control };
+            }
             else payload = { ok: false, reason: 'unknown_command' };
         } catch (err) {
             payload = { ok: false, reason: 'exception', error: String(err?.message || err) };
@@ -528,9 +659,10 @@
             if (o?.rect) o.rect = { ...o.rect, x: o.rect.x + Math.round(off.x), y: o.rect.y + Math.round(off.y) };
         };
         payload.controls?.forEach(shift);
-        payload.media?.forEach(shift);
+        // `media` is an array in snapshots and a single object in act replies.
+        [payload.media].flat().forEach(shift);
         shift(payload.target);
-        shift(payload.media);
+        shift(payload.control);
         return payload;
     }
 
@@ -631,6 +763,20 @@
         return { changed: replies.some((r) => r.changed) };
     }
 
+    async function waitForControl({ kind = 'advance', name, timeout = 60000 } = {}) {
+        const replies = await request('waitControl', { kind, name, timeout }, '*', { timeout: timeout + 2000, until: (p) => p.found });
+        const hit = replies.find((r) => r.found);
+        return hit ? { found: true, frameId: hit.frameId, control: hit.control } : { found: false };
+    }
+
+    async function captions({ mediaId, since = 0 } = {}) {
+        const target = mediaId ? String(mediaId).split(':')[0] : '*';
+        const replies = await request('captions', { mediaId, since }, target, { timeout: 15000 });
+        return replies.filter((r) => r.tracks?.length || r.live?.length).map((r) => ({
+            frameId: r.frameId, url: r.url, tracks: r.tracks, live: r.live, liveTotal: r.liveTotal,
+        }));
+    }
+
     async function progress() {
         const replies = await request('snapshot', { textMax: 0 });
         return Object.assign({}, ...replies.map((r) => r.progress));
@@ -701,7 +847,7 @@
     // ---------- Public API ----------
 
     const api = {
-        version: '0.1.1',
+        version: '0.1.3',
         status: () => ({
             paused: state.paused, pauseReason: state.pauseReason, dryRun: state.dryRun,
             failures: state.failures, frames: [...frames].map(([id, f]) => ({ id, url: f.url, offset: f.offset })),
@@ -713,6 +859,8 @@
         waitMedia: (id, o = {}) => act(id, { timeout: 60000, ...o, action: 'waitMedia' }),
         scrollEnd: (frameId, o = {}) => act(`${frameId}:0`, { ...o, action: 'scrollEnd' }),
         waitForChange,
+        waitForControl,
+        captions,
         progress,
         pause,
         resume,
