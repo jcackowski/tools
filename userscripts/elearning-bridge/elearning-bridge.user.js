@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.3
+// @version      0.3.4
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -76,7 +76,7 @@
     const settingsLib = globalThis.jcSettings;
     const notifications = globalThis.jcNotifications;
 
-    const VERSION = '0.3.3';
+    const VERSION = '0.3.4';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
@@ -617,6 +617,7 @@
         if (announcedSlide && announcedSlide.title === null) announcedSlide.title = title;
         const ann = announcedSlide && announcedSlide.title === title ? announcedSlide : null;
         const m = sm ? [sm[0], sm[1], sm[2]] : ann && ['', String(ann.n), String(ann.total)];
+        const lesson = tocPos && title && tocPos.title === title ? { chapter: tocPos.chapter, name: tocPos.name, index: tocPos.index } : null;
         const controls = collectControls(true);
         const media = [...deepAll(document, 'video,audio')].map(mediaInfo).filter((x) => x.duration > 0).map((x) => ({
             id: x.id, tag: x.tag, state: x.ended ? 'ended' : x.paused ? 'paused' : 'playing',
@@ -637,9 +638,14 @@
         return {
             frameId: FRAME_ID, url: HERE,
             slide: m ? { n: +m[1], total: +m[2] } : null,
-            // A heading can disappear while a panel or overlay is open; an
-            // empty title keeps the current key instead of starting a slide.
-            key: m ? `slide-${m[1]}` : title ? `title-${hash(title)}` : watchState.key || 'untitled',
+            // Without a number: the menu's current lesson, read while this
+            // title was on screen, then the title. A heading can disappear
+            // while a panel or overlay is open; an empty title keeps the
+            // current key instead of starting a slide.
+            key: m ? `slide-${m[1]}`
+                : lesson ? `lesson-${hash(`${lesson.chapter.n}|${lesson.name}`)}`
+                    : title ? `title-${hash(title)}` : watchState.key || 'untitled',
+            lesson,
             title, headings: pt.headings, text: pt.text, asks,
             needs: needsOf({ questions, controls, media }),
             questions,
@@ -683,7 +689,7 @@
             // Selections already on screen when a slide opens (such as the
             // previous slide's, mid-transition) are not new answers.
             watchState.picks = picks;
-            emitEvent('slide', { key: m.key, slide: m.slide, title: m.title });
+            emitEvent('slide', { key: m.key, slide: m.slide, title: m.title, lesson: m.lesson });
         }
         const needsSig = `${m.key}|${m.needs.type}|${m.needs.id || ''}`;
         if (needsSig !== watchState.needs) {
@@ -701,6 +707,123 @@
                 });
             }
         }
+    }
+
+    // ---------- Table of contents (content frames) ----------
+    // Some players mark the current lesson (aria-current) in a menu that is
+    // only in the page while open. readToc opens it, reads the outline and
+    // the current lesson, and closes it again. It clicks only the menu's
+    // toggle and close controls, never a lesson link.
+
+    const NAV_NAME = /course navigation|table of contents|course outline|course menu|^menu$/i;
+    let tocMethod = null;
+    let tocPos = null;
+
+    const tocCurrent = () => deepAll(document, '[aria-current="page"],[aria-current="step"],[aria-current="true"],[aria-current="location"]')
+        .find((e) => !e.closest('[data-elb-panel]') && visibility(e).visible) || null;
+
+    async function waitFor(fn, timeout) {
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeout) {
+            const v = fn();
+            if (v) return v;
+            await new Promise((r) => setTimeout(r, 100));
+        }
+        return fn();
+    }
+
+    function pressKey(el, key) {
+        const o = { key, code: key === 'Escape' ? 'Escape' : 'Enter', bubbles: true, cancelable: true, composed: true };
+        el.dispatchEvent(new KeyboardEvent('keydown', o));
+        el.dispatchEvent(new KeyboardEvent('keyup', o));
+    }
+
+    function activate(el, method) {
+        if (method === 'click') el.click();
+        else if (method === 'keyboard') {
+            el.focus({ preventScroll: true });
+            pressKey(el, 'Enter');
+        } else syntheticClick(el);
+    }
+
+    // The menu container: the nearest ancestor of the current item that also
+    // holds a close control, or failing that, several links.
+    function tocBox(cur) {
+        let box = cur;
+        for (let a = cur.parentElement; a && a !== document.body; a = a.parentElement) {
+            box = a;
+            const hasClose = [...a.querySelectorAll('button,[role=button]')].some((b) => /^close\b/i.test(accName(b)));
+            if (hasClose) return a;
+        }
+        return box;
+    }
+
+    function readOutline(cur) {
+        const box = tocBox(cur);
+        const items = [...box.querySelectorAll('a[href],[role=link],[aria-expanded],[aria-current]')]
+            .filter((e, i, a) => a.indexOf(e) === i && visibility(e).visible && !/^close\b/i.test(accName(e)));
+        const chapters = [];
+        let current = null;
+        for (const el of items) {
+            const name = accName(el);
+            const isLink = el.matches('a[href],[role=link],[aria-current]');
+            const ch = !isLink && el.hasAttribute('aria-expanded') ? name.match(/^(\d+)\s+(.+)$/) : null;
+            if (ch) {
+                chapters.push({ n: +ch[1], name: clip(ch[2], 120), lessons: [] });
+                continue;
+            }
+            // Lessons are links; other expandable controls are not lessons.
+            if (!isLink || NAV_NAME.test(name)) continue;
+            if (!chapters.length) chapters.push({ n: null, name: '', lessons: [] });
+            const chapter = chapters.at(-1);
+            chapter.lessons.push(clip(name, 120));
+            if (el === cur || el.contains(cur)) current = { chapter: { n: chapter.n, name: chapter.name }, name: clip(name, 120), index: chapter.lessons.length };
+        }
+        return { chapters, current };
+    }
+
+    async function closeToc(cur, navEl) {
+        const box = tocBox(cur);
+        const close = [...box.querySelectorAll('button,[role=button]')].find((b) => /^close\b/i.test(accName(b)));
+        if (close) {
+            syntheticClick(close);
+            if (await waitFor(() => !tocCurrent(), 1500)) return true;
+        }
+        pressKey(document.activeElement || document.body, 'Escape');
+        if (await waitFor(() => !tocCurrent(), 1000)) return true;
+        if (navEl) {
+            activate(navEl, tocMethod || 'click');
+            if (await waitFor(() => !tocCurrent(), 1000)) return true;
+        }
+        return false;
+    }
+
+    async function readToc() {
+        const title = pageText(0).headings[0] || '';
+        let cur = tocCurrent();
+        const wasOpen = !!cur;
+        let navEl = null;
+        let method = 'already-open';
+        if (!cur) {
+            const nav = collectControls(false).find((c) => c.kind === 'chrome' && NAV_NAME.test(c.name) && !c.disabled);
+            navEl = nav && resolve(nav.id);
+            if (!navEl) return { ok: false, reason: 'no_menu' };
+            for (const m of tocMethod ? [tocMethod] : ['click', 'keyboard', 'pointer']) {
+                activate(navEl, m);
+                cur = await waitFor(tocCurrent, 1500);
+                if (cur) {
+                    method = m;
+                    tocMethod = m;
+                    break;
+                }
+            }
+            if (!cur) return { ok: false, reason: 'menu_did_not_open' };
+        }
+        const outline = readOutline(cur);
+        const closed = wasOpen ? 'left open' : await closeToc(cur, navEl);
+        if (outline.current) tocPos = { ...outline.current, title };
+        scheduleWatch();
+        return { ok: !!outline.current, reason: outline.current ? undefined : 'no_current_item', method, closed, current: outline.current, chapters: outline.chapters };
     }
 
     function waitMediaEnd(m, timeout) {
@@ -848,6 +971,7 @@
             if (cmd === 'ping') payload = { url: HERE };
             else if (cmd === 'snapshot') payload = frameSnapshot(args);
             else if (cmd === 'model') payload = { isTop: IS_TOP, ...frameModel(args) };
+            else if (cmd === 'toc') payload = IS_TOP ? { ok: false, reason: 'top_frame' } : await readToc();
             else if (cmd === 'act') payload = await frameAct(args);
             else if (cmd === 'waitChange') payload = { changed: await waitChange(args.before ?? fingerprint(), args.timeout) };
             else if (cmd === 'captions') {
@@ -1244,7 +1368,24 @@
             s.total = info.slide.total;
         }
         if (info.title) s.title = info.title;
+        if (info.lesson) {
+            s.chapter = info.lesson.chapter;
+            s.lesson = info.lesson.name;
+            s.lessonIndex = info.lesson.index;
+        }
         return s;
+    }
+
+    // Outline from the course menu: chapters in order, with the lessons of
+    // each chapter that was expanded when it was read.
+    function mergeOutline(chapters = []) {
+        record.outline ||= [];
+        for (const ch of chapters) {
+            const have = record.outline.find((c) => c.n === ch.n && (ch.n !== null || c.name === ch.name));
+            if (!have) record.outline.push({ ...ch });
+            else if (ch.lessons.length) have.lessons = ch.lessons;
+        }
+        record.outline.sort((a, b) => (a.n ?? 0) - (b.n ?? 0));
     }
 
     // Stores the slide's text, questions and caption-track transcripts.
@@ -1289,10 +1430,11 @@
             return;
         }
         if (event === 'slide') {
-            // The number appeared on a slide that was keyed by its title:
-            // fold the title entry into the numbered one.
+            // The same slide got a more specific key (title, then menu lesson,
+            // then slide number): fold the earlier entry into the new one.
             const prev = currentKey && record.slides[currentKey];
-            if (data.slide && prev && currentKey.startsWith('title-') && prev.title === data.title) {
+            const rank = (k) => (k.startsWith('slide-') ? 3 : k.startsWith('lesson-') ? 2 : 1);
+            if (prev && data.key !== currentKey && rank(data.key) > rank(currentKey) && prev.title === data.title) {
                 const into = slideRec(data.key, data);
                 for (const [k, v] of Object.entries(prev)) if (!(k in into) || k === 'live') into[k] = k === 'live' ? [...(v || []), ...(into.live || [])] : v;
                 into.key = data.key;
@@ -1362,8 +1504,10 @@
         if (full) return { ...record, slides };
         return {
             course: record.course, title: record.title, updated: record.updated, count: slides.length,
+            outline: (record.outline || []).map((c) => `${c.n ?? '-'} ${c.name}${c.lessons.length ? ` (${c.lessons.length} lessons)` : ''}`),
             slides: slides.map((s) => ({
                 key: s.key, n: s.n, title: s.title, transcript: !!s.transcript,
+                ...(s.lesson ? { chapter: s.chapter?.n, lesson: s.lesson, lessonIndex: s.lessonIndex } : {}),
                 ...(s.answer ? { answer: s.answer.choice, by: s.answer.by } : {}), ...(s.result ? { result: s.result } : {}),
             })),
         };
@@ -1395,7 +1539,10 @@
     // reveals) and stops with everything needed to decide when a slide needs
     // an answer, a confirmation, or something it doesn't recognise.
 
-    const pilot = { running: false, runId: 0, steps: 0, lastStop: null, clicked: new Map(), repeat: { sig: '', n: 0 } };
+    const pilot = {
+        running: false, runId: 0, steps: 0, lastStop: null, clicked: new Map(), repeat: { sig: '', n: 0 },
+        tocTried: new Set(), tocFailures: 0,
+    };
 
     function pilotStatus() {
         const ls = pilot.lastStop;
@@ -1478,6 +1625,15 @@
                 if (pilot.mergedTo !== pg.key) pilot.clicked.delete(pg.key);
                 pilot.lastKey = pg.key;
             }
+            // No slide number: read the position from the course menu, once
+            // per slide. Two failures turn this off for the session.
+            if (pg.key.startsWith('title-') && !pilot.tocTried.has(pg.key) && pilot.tocFailures < 2) {
+                pilot.tocTried.add(pg.key);
+                const t = await toc({ frameId: pg.frameId });
+                if (!t.ok) pilot.tocFailures++;
+                if (t.ok && t.closed === false) return pilotHalt('menu_left_open', pg);
+                continue;
+            }
             const nd = pg.needs;
             // Trying a different play or reveal control is progress, not a repeat.
             const triedCount = ['play', 'interact'].includes(nd.type) ? pilot.clicked.get(pg.key)?.size || 0 : '';
@@ -1522,6 +1678,26 @@
                 await nextEvent(isNav, 10000);
             }
         }
+    }
+
+    // Reads the course menu in the content frame (opening and closing it if
+    // needed) and stores the outline.
+    async function toc({ frameId } = {}) {
+        if (state.paused) return { ok: false, reason: 'paused' };
+        if (state.dryRun) return { ok: false, reason: 'dry_run' };
+        const target = frameId || (await page({ textMax: 0 })).frameId;
+        if (!target) return { ok: false, reason: 'no_course' };
+        const [r] = await request('toc', {}, target, { timeout: 10000 });
+        if (!r) return { ok: false, reason: 'frame_no_answer' };
+        if (r.chapters) {
+            mergeOutline(r.chapters);
+            saveRecord();
+        }
+        log(r.ok ? 'toc' : 'failed', r.ok
+            ? `menu: chapter ${r.current.chapter.n ?? '?'}, lesson ${r.current.index} "${clip(r.current.name, 60)}" (${r.method}, closed: ${r.closed})`
+            : `menu not read (${r.reason})`);
+        const { frameId: _f, offset: _o, ...rest } = r;
+        return rest;
     }
 
     async function pilotWait({ timeout = 38000 } = {}) {
@@ -1758,6 +1934,7 @@
         events: getEvents,
         autopilot: { start: pilotStart, stop: () => pilotStop(), status: pilotStatus, wait: pilotWait },
         answer,
+        toc,
         record: recordApi,
         search,
         clearRecord: () => {
