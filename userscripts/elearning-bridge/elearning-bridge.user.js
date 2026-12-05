@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.0
+// @version      0.3.1
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -76,7 +76,7 @@
     const settingsLib = globalThis.jcSettings;
     const notifications = globalThis.jcNotifications;
 
-    const VERSION = '0.3.0';
+    const VERSION = '0.3.1';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
@@ -416,6 +416,10 @@
     const LIVE_SKIP = 'button,[role=button],[role=dialog],dialog,.vjs-control-bar,.vjs-modal-dialog,.vjs-menu,[data-elb-panel]';
     const liveLines = [];
     const liveLast = new WeakMap();
+    // Some players show "Slide N of M" only once the slide is complete but
+    // announce it when the slide opens; the last announcement keeps the
+    // slide key stable meanwhile.
+    let announcedSlide = null;
     let liveTimer;
     function scanLive() {
         for (const el of deepAll(document, LIVE_SELECTOR)) {
@@ -426,6 +430,8 @@
             if (!text || liveLast.get(el) === text) continue;
             liveLast.set(el, text);
             if (liveLines.at(-1)?.text === text) continue;
+            const sn = announce && text.match(/^Slide (\d+) of (\d+)$/i);
+            if (sn) announcedSlide = { n: +sn[1], total: +sn[2] };
             liveLines.push({ t: new Date().toISOString(), source: announce ? 'announcement' : 'caption', text });
             if (liveLines.length > 1000) liveLines.shift();
             emitEvent('announce', { source: announce ? 'announcement' : 'caption', text });
@@ -583,15 +589,18 @@
         if (playing) return { type: 'wait_media', mediaId: playing.id, remaining: playing.remaining };
         const idle = media.find((m) => m.state === 'paused' && (m.playedPct ?? 0) < 95);
         if (idle) {
-            // Prefer a visible play control, then one faded out by the player,
-            // then any; the media element itself is the last resort.
+            // Play controls in order: visible, faded out by the player, any.
+            // The caller tries each once per slide, then the media element.
             const plays = controls.filter((c) => c.kind === 'media' && /^play\b/i.test(c.name) && !c.disabled);
-            const play = plays.find(usable) || plays.find((c) => c.visible) || plays[0];
-            return { type: 'play', id: play?.id || null, name: play?.name || null, mediaId: idle.id };
+            const ordered = [...plays.filter(usable), ...plays.filter((c) => c.visible && !usable(c)), ...plays.filter((c) => !c.visible)];
+            return { type: 'play', mediaId: idle.id, candidates: ordered.slice(0, 8).map((c) => ({ id: c.id, name: c.name })) };
         }
         const gated = controls.find((c) => c.kind === 'gated' && c.visible && !c.disabled);
         if (gated) return { type: 'confirm', id: gated.id, name: gated.name };
-        const explore = controls.filter((c) => c.kind === 'other' && usable(c) && EXPLORE_ROLES.has(c.role))
+        // Reveals: plain controls, plus expandable media icons such as
+        // "Play the audio: <topic>" that open a panel.
+        const explore = controls.filter((c) => usable(c) && EXPLORE_ROLES.has(c.role)
+            && (c.kind === 'other' || (c.kind === 'media' && 'expanded' in c.state)))
             .slice(0, 12).map(brief);
         if (explore.length) return { type: 'interact', candidates: explore };
         return { type: 'wait' };
@@ -600,7 +609,8 @@
     function frameModel({ textMax = 1500 } = {}) {
         const pt = pageText(textMax);
         const full = (document.body?.innerText || '');
-        const m = full.match(/\bSlide (\d+) of (\d+)\b/i);
+        const sm = full.match(/\bSlide (\d+) of (\d+)\b/i);
+        const m = sm ? [sm[0], sm[1], sm[2]] : announcedSlide && ['', String(announcedSlide.n), String(announcedSlide.total)];
         const controls = collectControls(true);
         const media = [...deepAll(document, 'video,audio')].map(mediaInfo).filter((x) => x.duration > 0).map((x) => ({
             id: x.id, tag: x.tag, state: x.ended ? 'ended' : x.paused ? 'paused' : 'playing',
@@ -657,9 +667,12 @@
             return;
         }
         if (!m.hasContent) return;
+        const picks = m.questions.map((q) => q.options.filter((o) => o.selected).map((o) => o.name).join(', ')).join(' | ');
         if (m.key !== watchState.key) {
             watchState.key = m.key;
-            watchState.picks = '';
+            // Selections already on screen when a slide opens (such as the
+            // previous slide's, mid-transition) are not new answers.
+            watchState.picks = picks;
             emitEvent('slide', { key: m.key, slide: m.slide, title: m.title });
         }
         const needsSig = `${m.key}|${m.needs.type}|${m.needs.id || ''}`;
@@ -667,7 +680,6 @@
             watchState.needs = needsSig;
             emitEvent('needs', { key: m.key, slide: m.slide, needs: m.needs });
         }
-        const picks = m.questions.map((q) => q.options.filter((o) => o.selected).map((o) => o.name).join(', ')).join(' | ');
         if (picks !== watchState.picks) {
             watchState.picks = picks;
             const q = m.questions.find((x) => x.answered);
@@ -1433,7 +1445,9 @@
             }
             noCourse = 0;
             const nd = pg.needs;
-            const sig = `${pg.key}|${nd.type}|${nd.id || ''}`;
+            // Trying a different play or reveal control is progress, not a repeat.
+            const triedCount = ['play', 'interact'].includes(nd.type) ? pilot.clicked.get(pg.key)?.size || 0 : '';
+            const sig = `${pg.key}|${nd.type}|${nd.id || ''}|${triedCount}`;
             pilot.repeat = pilot.repeat.sig === sig ? { sig, n: pilot.repeat.n + 1 } : { sig, n: 1 };
             if (pilot.repeat.n > 4 && !['wait_media', 'wait', 'interact'].includes(nd.type)) return pilotHalt('stuck', pg);
             if (nd.type === 'answer') return pilotHalt('answer', pg);
@@ -1446,7 +1460,14 @@
                 const ms = Math.min(90000, ((nd.remaining || 20) + 8) * 1000);
                 await nextEvent((e) => isNav(e) || (e.type === 'media' && e.state !== 'playing'), ms);
             } else if (nd.type === 'play') {
-                let r = nd.id ? await act(nd.id) : null;
+                const tried = pilot.clicked.get(pg.key) || new Set();
+                pilot.clicked.set(pg.key, tried);
+                const c = nd.candidates.find((x) => !tried.has(x.name));
+                let r = null;
+                if (c) {
+                    tried.add(c.name);
+                    r = await act(c.id);
+                }
                 if (!r?.ok) r = await act(nd.mediaId, { action: 'play' });
                 if (!r.ok) return pilotHalt('play_failed', pg, { act: { reason: r.reason, error: r.error } });
                 await nextEvent((e) => e.type === 'media' || isNav(e), 3000);
