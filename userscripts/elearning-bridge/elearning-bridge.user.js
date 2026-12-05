@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.6
+// @version      0.3.7
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -76,7 +76,7 @@
     const settingsLib = globalThis.jcSettings;
     const notifications = globalThis.jcNotifications;
 
-    const VERSION = '0.3.6';
+    const VERSION = '0.3.7';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
@@ -434,6 +434,7 @@
     // announcement: a new element, or new text in the old one. That also
     // tells apart consecutive slides with the same heading text.
     let announcedSlide = null;
+    let completedSlide = null;
     const firstHeading = () => deepAll(document, 'h1,h2,h3,h4,h5,h6,[role=heading]')
         .find((h) => !h.closest('[data-elb-panel]') && visibility(h).visible && h.innerText.trim()) || null;
     let liveTimer;
@@ -446,6 +447,13 @@
             if (!text || liveLast.get(el) === text) continue;
             liveLast.set(el, text);
             if (liveLines.at(-1)?.text === text) continue;
+            // "Slide complete": the course accepted this slide, including
+            // answers the bridge can't see as selected (options moved into
+            // another list). Tied to the slide number shown at that moment.
+            if (announce && /^slide complete\b/i.test(text)) {
+                const shown = (document.body?.innerText || '').match(/\bSlide (\d+) of \d+\b/i);
+                completedSlide = shown ? shown[1] : null;
+            }
             const sn = announce && text.match(/^Slide (\d+) of (\d+)$/i);
             if (sn) {
                 const h = firstHeading();
@@ -598,11 +606,11 @@
     const EXPLORE_ROLES = new Set(['button', 'tab', 'clickable', 'focusable', 'pointer-only', 'menuitem', 'switch']);
 
     // What the slide is waiting for, in priority order.
-    function needsOf({ questions, controls, media }) {
+    function needsOf({ questions, controls, media, complete }) {
         const usable = (c) => c.visible && !c.faded && !c.obscured && !c.disabled;
-        const open = questions.find((q) => !q.answered);
-        if (open) return { type: 'answer', options: open.options.map((o) => o.id) };
         const next = controls.find((c) => c.kind === 'advance' && usable(c));
+        const open = questions.find((q) => !q.answered);
+        if (open && !(complete && next)) return { type: 'answer', options: open.options.map((o) => o.id) };
         if (next) return { type: 'next', id: next.id, name: next.name };
         const playing = media.find((m) => m.state === 'playing');
         if (playing) return { type: 'wait_media', mediaId: playing.id, remaining: playing.remaining };
@@ -618,9 +626,17 @@
         if (gated) return { type: 'confirm', id: gated.id, name: gated.name };
         // Reveals: plain controls, plus expandable media icons such as
         // "Play the audio: <topic>" that open a panel.
-        const explore = controls.filter((c) => usable(c) && EXPLORE_ROLES.has(c.role)
-            && (c.kind === 'other' || (c.kind === 'media' && 'expanded' in c.state)))
-            .slice(0, 12).map(brief);
+        // Collapsed toggles (flip cards' "Open details") come first, even when
+        // the card face covers them: a synthetic click still reaches them,
+        // while clicking the face often does nothing.
+        const revealable = (c) => EXPLORE_ROLES.has(c.role) && (c.kind === 'other' || (c.kind === 'media' && 'expanded' in c.state));
+        const collapsed = controls.filter((c) => c.visible && !c.disabled && c.state.expanded === 'false' && revealable(c));
+        const rest = controls.filter((c) => usable(c) && revealable(c) && !collapsed.includes(c));
+        const picked = [...collapsed, ...rest].slice(0, 12);
+        // The autopilot remembers tried controls by name; controls sharing a
+        // name are told apart by their id.
+        const counts = picked.reduce((a, c) => a.set(c.name, (a.get(c.name) || 0) + 1), new Map());
+        const explore = picked.map((c) => ({ ...brief(c), ...(counts.get(c.name) > 1 ? { tryKey: `${c.name}#${c.id}` } : {}) }));
         if (explore.length) return { type: 'interact', candidates: explore };
         return { type: 'wait' };
     }
@@ -682,7 +698,7 @@
             keyFrom: sm ? 'text' : ann ? 'announcement' : lesson ? 'menu' : title ? 'title' : 'kept',
             lesson,
             title, headings: pt.headings, text: pt.text, asks,
-            needs: needsOf({ questions, controls, media }),
+            needs: needsOf({ questions, controls, media, complete: !!(m && completedSlide === m[1]) }),
             questions,
             choices: {
                 advance: group('advance'), media: group('media'), gated: group('gated'), back: group('back'),
@@ -1477,7 +1493,8 @@
     }
 
     const FEEDBACK_BAD = /\b(incorrect|not quite|that'?s (wrong|not right)|try again|wrong answer)\b/i;
-    const FEEDBACK_GOOD = /\b(that'?s (correct|right)|correct!|you got it|well done|great job|way to go|nice work|good job)|^\s*correct[.!]?\s*$/i;
+    const FEEDBACK_HINT = /\b(select all (of )?the correct|remove (any|the) incorrect|in order to continue)\b/i;
+    const FEEDBACK_GOOD =/\b(that'?s (correct|right)|correct!|you got it|well done|great job|way to go|nice work|good job)|^\s*correct[.!]?\s*$/i;
     let pendingAnswer = 0;
 
     function onFrameEvent(frameId, p) {
@@ -1530,7 +1547,10 @@
                 s.live ||= [];
                 if (s.live.at(-1) !== data.text) s.live.push(data.text);
                 if (s.live.length > 80) s.live.splice(0, s.live.length - 80);
-                const result = FEEDBACK_BAD.test(data.text) ? 'incorrect' : FEEDBACK_GOOD.test(data.text) ? 'correct' : null;
+                // Instructions ("select all of the correct answers and remove
+                // any incorrect answers") mention correctness but aren't a result.
+                const hint = FEEDBACK_HINT.test(data.text);
+                const result = hint ? null : FEEDBACK_BAD.test(data.text) ? 'incorrect' : FEEDBACK_GOOD.test(data.text) ? 'correct' : null;
                 if (result && data.source === 'announcement') {
                     s.result = result;
                     s.feedback = clip(data.text, 300);
@@ -1739,13 +1759,13 @@
             } else if (nd.type === 'interact') {
                 const tried = pilot.clicked.get(pg.key) || new Set();
                 pilot.clicked.set(pg.key, tried);
-                const c = nd.candidates.find((x) => !tried.has(x.name));
+                const c = nd.candidates.find((x) => !tried.has(x.tryKey || x.name));
                 if (!c) {
                     if (pilot.repeat.n >= 3) return pilotHalt('unknown', pg);
                     await nextEvent(isNav, 10000);
                     continue;
                 }
-                tried.add(c.name);
+                tried.add(c.tryKey || c.name);
                 const r = await act(c.id);
                 if (!r.ok && !['no_effect', 'disabled'].includes(r.reason)) return pilotHalt('act_failed', pg, { act: { reason: r.reason, name: c.name } });
             } else {
