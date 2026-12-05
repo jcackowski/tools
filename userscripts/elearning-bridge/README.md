@@ -72,7 +72,7 @@ All calls are async and return plain objects.
 
 Enforced inside the frame that owns the element, whatever the caller asks:
 
-- **Answer choices** (radios, checkboxes, options, Yes/No toggle buttons, anything in a radiogroup or listbox) return `answer_requires_user` while Auto answer is off, and `answer_requires_flag` unless the call passes `answer: true`.
+- **Answer choices** (radios, checkboxes, options, Yes/No toggle buttons, anything in a radiogroup or listbox, and on a slide labelled "Quiz" or "Knowledge check", any control that isn't navigation, media or course chrome, such as matching boxes) return `answer_requires_user` while Auto answer is off, and `answer_requires_flag` unless the call passes `answer: true`.
 - **Gated controls** (attest, certify, acknowledge, agree, sign, submit, finish, complete course, exit, confirm, check answer) return `needs_confirmation` unless called with `confirm: true`.
 - **Paused**: nothing runs. Three real failures in a row (no effect, stale element, frame not answering) pause automatically.
 - **Dry run**: reports what would happen without doing it.
