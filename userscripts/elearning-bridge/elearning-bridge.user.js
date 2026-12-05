@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.2.0
+// @version      0.2.1
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -66,7 +66,7 @@
     const settingsLib = globalThis.jcSettings;
     const notifications = globalThis.jcNotifications;
 
-    const VERSION = '0.2.0';
+    const VERSION = '0.2.1';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
@@ -967,8 +967,17 @@
     }
 
     // ---------- Panel ----------
+    // Collapsible and movable so it never has to sit on top of course
+    // controls. Moving: drag the grip, click the grip to send the panel to the
+    // next corner, or focus the grip and use the arrow keys (Shift for bigger
+    // steps). Position and collapsed state are kept in the script's storage.
 
     let panel;
+    let panelState = { collapsed: true, x: null, y: null };
+    try {
+        panelState = { ...panelState, ...(GM_getValue('panel', {}) || {}) };
+    } catch { /* storage unavailable: defaults */ }
+
     function mk(tag, attrs = {}, text = '') {
         const e = document.createElement(tag);
         for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
@@ -976,35 +985,161 @@
         return e;
     }
 
+    function savePanel() {
+        try {
+            GM_setValue('panel', panelState);
+        } catch { /* storage unavailable */ }
+    }
+
+    // Keeps the panel fully on screen with an 8px margin.
+    function placePanel(x, y) {
+        const r = panel.getBoundingClientRect();
+        panelState.x = Math.round(Math.min(Math.max(8, x), Math.max(8, innerWidth - r.width - 8)));
+        panelState.y = Math.round(Math.min(Math.max(8, y), Math.max(8, innerHeight - r.height - 8)));
+        panel.style.left = `${panelState.x}px`;
+        panel.style.top = `${panelState.y}px`;
+    }
+
+    function nextCorner() {
+        const r = panel.getBoundingClientRect();
+        const right = innerWidth - r.width - 8;
+        const bottom = innerHeight - r.height - 8;
+        const corners = [[right, 8], [right, bottom], [8, bottom], [8, 8]];
+        const near = (a, b) => Math.abs(a - b) < 4;
+        const i = corners.findIndex(([x, y]) => near(x, r.left) && near(y, r.top));
+        const [x, y] = corners[(i + 1) % corners.length];
+        placePanel(x, y);
+        savePanel();
+    }
+
+    const PANEL_CSS = `
+        section[data-elb-panel][data-elb-panel] {
+            all: initial; position: fixed; z-index: 2147483647; box-sizing: border-box;
+            width: max-content; max-width: min(320px, calc(100vw - 16px));
+            background: #1c2230; color: #eef1f6; border: 1px solid #5a6578; border-radius: 10px;
+            box-shadow: 0 6px 20px rgba(10, 14, 22, 0.45);
+            font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        }
+        section[data-elb-panel] * { box-sizing: border-box; font: inherit; color: inherit; }
+        section[data-elb-panel] .elb-head { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 6px; }
+        section[data-elb-panel] .elb-title { font-weight: 650; }
+        section[data-elb-panel] .elb-state { display: inline-flex; align-items: center; gap: 6px; color: #b7c0cf; margin-right: auto; }
+        section[data-elb-panel] .elb-dot { width: 8px; height: 8px; border-radius: 50%; background: #5fd68a; flex: none; }
+        section[data-elb-panel][data-state="paused"] .elb-dot { background: #f2b84b; }
+        section[data-elb-panel][data-state="dry"] .elb-dot { background: #7cc4ff; }
+        section[data-elb-panel] button {
+            all: unset; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center;
+            min-width: 28px; min-height: 28px; padding: 0 10px; border-radius: 6px; cursor: pointer;
+            border: 1px solid #8a96ab; background: #2a3242; color: #eef1f6; font-weight: 600;
+        }
+        section[data-elb-panel] button:hover { background: #343e52; }
+        section[data-elb-panel] button:focus-visible { outline: 2px solid #7cc4ff; outline-offset: 2px; }
+        section[data-elb-panel] button[aria-pressed="true"] { background: #7cc4ff; border-color: #7cc4ff; color: #10202e; }
+        section[data-elb-panel] .elb-grip { padding: 0; cursor: grab; touch-action: none; border-color: transparent; background: transparent; color: #b7c0cf; letter-spacing: -1px; }
+        section[data-elb-panel] .elb-grip:active { cursor: grabbing; }
+        section[data-elb-panel] .elb-toggle { padding: 0; border-color: transparent; background: transparent; }
+        section[data-elb-panel] .elb-body { padding: 2px 10px 0; }
+        section[data-elb-panel] .elb-body[hidden] { display: none; }
+        section[data-elb-panel] .elb-actions { display: flex; gap: 8px; margin: 4px 0 8px; }
+        section[data-elb-panel] ul { list-style: none; margin: 0; padding: 0; color: #b7c0cf; }
+        section[data-elb-panel] li { margin: 0; padding: 0; }
+        section[data-elb-panel] .elb-last { display: block; margin: 0; padding: 8px 10px 10px; color: #eef1f6; font-weight: 400; overflow-wrap: anywhere; }
+        section[data-elb-panel][data-collapsed] .elb-last {
+            position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+        }`;
+
     function buildPanel() {
-        const css = `
-            [data-elb-panel]{position:fixed;right:12px;bottom:12px;z-index:2147483647;font:13px/1.4 system-ui,sans-serif;
-                background:#111;color:#f5f5f5;border:1px solid #666;border-radius:8px;padding:8px 10px;max-width:320px;box-shadow:0 2px 10px #0008}
-            [data-elb-panel] button{font:inherit;color:#111;background:#f5f5f5;border:1px solid #f5f5f5;border-radius:4px;padding:2px 8px;margin-right:6px;cursor:pointer}
-            [data-elb-panel] button[aria-pressed="true"]{background:#ffd54f;border-color:#ffd54f}
-            [data-elb-panel] button:focus-visible{outline:2px solid #4fc3f7;outline-offset:2px}
-            [data-elb-panel] p{margin:6px 0 0;word-break:break-word}`;
         panel = mk('section', { 'data-elb-panel': '', 'aria-label': 'E-Learning Bridge' });
+        const grip = mk('button', { type: 'button', class: 'elb-grip', 'aria-label': 'Move panel', 'aria-describedby': 'elb-grip-hint' }, '⠿');
+        const hint = mk('span', { id: 'elb-grip-hint', hidden: '' }, 'Drag, press arrow keys, or click to move it to the next corner.');
+        const toggle = mk('button', { type: 'button', class: 'elb-toggle', 'aria-controls': 'elb-body' });
+        const head = mk('div', { class: 'elb-head' });
+        const stateEl = mk('span', { class: 'elb-state' });
+        stateEl.append(mk('span', { class: 'elb-dot', 'aria-hidden': 'true' }), mk('span', { 'data-elb-status': '' }));
+        head.append(grip, hint, mk('span', { class: 'elb-title' }, 'Bridge'), stateEl, toggle);
+
+        const body = mk('div', { id: 'elb-body', class: 'elb-body' });
         const pauseBtn = mk('button', { type: 'button', 'data-elb-pause': '' });
         const dryBtn = mk('button', { type: 'button', 'data-elb-dry': '', 'aria-pressed': 'false' }, 'Dry run');
-        const row = mk('div', { style: 'margin-top:6px' });
-        row.append(pauseBtn, dryBtn);
-        panel.append(mk('style', {}, css), mk('strong', {}, 'Bridge'), ' ', mk('span', { 'data-elb-status': '' }), row,
-            mk('p', { 'data-elb-settings': '' }),
-            mk('p', { 'data-elb-last': '', role: 'status', 'aria-live': 'polite' }));
+        const actions = mk('div', { class: 'elb-actions' });
+        actions.append(pauseBtn, dryBtn);
+        body.append(actions, mk('ul', { 'data-elb-settings': '', 'aria-label': 'Settings' }));
+
+        panel.append(mk('style', {}, PANEL_CSS), head, body, mk('p', { class: 'elb-last', 'data-elb-last': '', role: 'status' }));
+
         pauseBtn.addEventListener('click', () => (state.paused ? resume() : pause('paused from panel')));
         dryBtn.addEventListener('click', () => setDryRun(!state.dryRun));
+        toggle.addEventListener('click', () => {
+            panelState.collapsed = !panelState.collapsed;
+            renderPanel();
+            placePanel(panelState.x, panelState.y);
+            savePanel();
+        });
+
+        let drag = null;
+        let dragged = false;
+        grip.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
+            const r = panel.getBoundingClientRect();
+            drag = { sx: e.clientX, sy: e.clientY, ox: r.left, oy: r.top, moved: false };
+            grip.setPointerCapture(e.pointerId);
+        });
+        grip.addEventListener('pointermove', (e) => {
+            if (!drag) return;
+            const dx = e.clientX - drag.sx;
+            const dy = e.clientY - drag.sy;
+            if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+            drag.moved = true;
+            placePanel(drag.ox + dx, drag.oy + dy);
+        });
+        const endDrag = () => {
+            if (!drag) return;
+            dragged = drag.moved;
+            if (drag.moved) savePanel();
+            drag = null;
+        };
+        grip.addEventListener('pointerup', endDrag);
+        grip.addEventListener('pointercancel', endDrag);
+        grip.addEventListener('click', () => {
+            if (dragged) {
+                dragged = false;
+                return;
+            }
+            nextCorner();
+        });
+        grip.addEventListener('keydown', (e) => {
+            const step = e.shiftKey ? 64 : 16;
+            const move = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+            if (!move) return;
+            e.preventDefault();
+            placePanel(panelState.x + move[0], panelState.y + move[1]);
+            savePanel();
+        });
+        addEventListener('resize', () => placePanel(panelState.x, panelState.y));
+
         document.body.append(panel);
         renderPanel(logEntries.at(-1));
+        // Default: top-right corner, clear of course controls lower down.
+        if (panelState.x === null) placePanel(innerWidth, 8);
+        else placePanel(panelState.x, panelState.y);
     }
 
     function renderPanel(entry) {
         if (!panel) return;
-        panel.querySelector('[data-elb-status]').textContent = state.paused ? '· paused' : state.dryRun ? '· dry run' : '· active';
+        const word = state.paused ? 'paused' : state.dryRun ? 'dry run' : 'active';
+        panel.dataset.state = state.paused ? 'paused' : state.dryRun ? 'dry' : 'active';
+        panel.querySelector('[data-elb-status]').textContent = word;
+        if (panelState.collapsed) panel.setAttribute('data-collapsed', '');
+        else panel.removeAttribute('data-collapsed');
+        const toggle = panel.querySelector('.elb-toggle');
+        toggle.textContent = panelState.collapsed ? '+' : '–';
+        toggle.setAttribute('aria-expanded', String(!panelState.collapsed));
+        toggle.setAttribute('aria-label', panelState.collapsed ? 'Show bridge controls' : 'Hide bridge controls');
+        panel.querySelector('#elb-body').hidden = panelState.collapsed;
         panel.querySelector('[data-elb-pause]').textContent = state.paused ? 'Resume' : 'Pause';
         panel.querySelector('[data-elb-dry]').setAttribute('aria-pressed', String(state.dryRun));
-        panel.querySelector('[data-elb-settings]').textContent = Object.keys(SETTINGS)
-            .map((k) => `${SETTINGS[k].label}: ${setting[k] ? 'on' : 'off'}`).join(' · ');
+        const list = panel.querySelector('[data-elb-settings]');
+        list.replaceChildren(...Object.keys(SETTINGS).map((k) => mk('li', {}, `${SETTINGS[k].label}: ${setting[k] ? 'on' : 'off'}`)));
         if (entry) panel.querySelector('[data-elb-last]').textContent = `${entry.type}: ${entry.msg}`;
     }
 
