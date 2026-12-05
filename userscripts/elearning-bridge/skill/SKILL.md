@@ -40,7 +40,7 @@ The user answers graded questions themselves. For each question group, show the 
 
 ## Never
 
-- Read or print cookies, storage, or full URLs of the player frames (they carry session tokens). Use frame `url` from the bridge, which is origin and path only.
+- Read or print cookies, storage, or full URLs of the player frames (they carry session tokens). Use frame `url` from the bridge, which is origin and path with token-like segments redacted.
 - Use fixed sleeps as a progress check. Wait with `act`, `waitMedia` or `waitForChange`, then confirm with a snapshot.
 - Click answer choices, or anything gated without the user's yes in chat.
 

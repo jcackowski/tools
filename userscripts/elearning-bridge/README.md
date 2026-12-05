@@ -37,7 +37,7 @@ Enforced inside the frame that owns the element, whatever the caller asks:
 - **Gated controls** (attest, certify, acknowledge, agree, sign, submit, finish, complete course, exit, confirm, check answer) return `needs_confirmation` unless called with `confirm: true`.
 - **Paused**: nothing runs. Three real failures in a row (no effect, stale element, frame not answering) pause automatically.
 - **Dry run**: reports what would happen without doing it.
-- No cookies, storage, or URL query strings are read or reported. Frame URLs are shown as origin and path only.
+- No cookies, storage, or URL query strings are read or reported. Frame URLs are shown as origin and path, with token-like path segments (16+ characters including a digit) replaced by `[redacted]`.
 
 ## Limits
 
