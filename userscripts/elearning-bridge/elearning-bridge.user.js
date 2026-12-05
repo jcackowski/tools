@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.2
+// @version      0.3.3
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -76,7 +76,7 @@
     const settingsLib = globalThis.jcSettings;
     const notifications = globalThis.jcNotifications;
 
-    const VERSION = '0.3.2';
+    const VERSION = '0.3.3';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
@@ -637,7 +637,9 @@
         return {
             frameId: FRAME_ID, url: HERE,
             slide: m ? { n: +m[1], total: +m[2] } : null,
-            key: m ? `slide-${m[1]}` : `title-${hash(title || 'untitled')}`,
+            // A heading can disappear while a panel or overlay is open; an
+            // empty title keeps the current key instead of starting a slide.
+            key: m ? `slide-${m[1]}` : title ? `title-${hash(title)}` : watchState.key || 'untitled',
             title, headings: pt.headings, text: pt.text, asks,
             needs: needsOf({ questions, controls, media }),
             questions,
@@ -673,7 +675,8 @@
             emitEvent('error', { where: 'watch', error: clip(err?.message || err, 200) });
             return;
         }
-        if (!m.hasContent) return;
+        // Nothing to report until the slide has a number or a title.
+        if (!m.hasContent || m.key === 'untitled') return;
         const picks = m.questions.map((q) => q.options.filter((o) => o.selected).map((o) => o.name).join(', ')).join(' | ');
         if (m.key !== watchState.key) {
             watchState.key = m.key;
