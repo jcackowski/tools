@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.11
+// @version      0.3.12
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -76,7 +76,7 @@
     const settingsLib = globalThis.jcSettings;
     const notifications = globalThis.jcNotifications;
 
-    const VERSION = '0.3.11';
+    const VERSION = '0.3.12';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
@@ -1775,6 +1775,10 @@
 
     async function pilotLoop(id) {
         const live = () => pilot.running && pilot.runId === id;
+        // Each click re-checks that this run is still live, so a stop or
+        // pause takes effect before the next action, even mid-step.
+        const STOPPED = { ok: false, reason: 'stopped' };
+        const pact = (target, opts) => (live() && !state.paused ? act(target, opts) : Promise.resolve(STOPPED));
         let noCourse = 0;
         while (live()) {
             if (state.paused) return pilotHalt('paused', null, { detail: state.pauseReason });
@@ -1812,7 +1816,8 @@
             pilot.steps++;
             if (nd.type === 'next') {
                 const seq0 = eventSeq;
-                const r = await act(nd.id);
+                const r = await pact(nd.id);
+                if (r === STOPPED) return;
                 // A slide change can swallow the frame's reply to the click
                 // itself; that's success if the course moved on.
                 if (!r.ok && r.reason === 'frame_no_answer') {
@@ -1844,9 +1849,11 @@
                 let r = null;
                 if (c) {
                     tried.add(c.name);
-                    r = await act(c.id);
+                    r = await pact(c.id);
+                    if (r === STOPPED) return;
                 }
-                if (!r?.ok) r = await act(nd.mediaId, { action: 'play' });
+                if (!r?.ok) r = await pact(nd.mediaId, { action: 'play' });
+                if (r === STOPPED) return;
                 if (!r.ok) return pilotHalt('play_failed', pg, { act: { reason: r.reason, error: r.error } });
                 await nextEvent((e) => e.type === 'media' || isNav(e), 3000);
             } else if (nd.type === 'interact') {
@@ -1859,7 +1866,8 @@
                     continue;
                 }
                 tried.add(c.tryKey || c.name);
-                const r = await act(c.id);
+                const r = await pact(c.id);
+                if (r === STOPPED) return;
                 if (!r.ok && !['no_effect', 'disabled'].includes(r.reason)) return pilotHalt('act_failed', pg, { act: { reason: r.reason, name: c.name } });
             } else {
                 if (pilot.repeat.n >= 3) return pilotHalt('unknown', pg);
