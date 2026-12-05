@@ -27,7 +27,7 @@ In the Violentmonkey menu on the player page. Changes apply in every frame witho
 
 ## Autopilot
 
-**Start autopilot** in the panel, or `__elb.autopilot.start()`, works through routine slides on its own: it presses the course's play button (also when the player has faded it out), waits for narration to end, opens reveal cards and tabs once each, and presses Next. It stops when a slide needs an answer, a confirmation (attest, submit, finish), or something it doesn't recognise, and after repeated failures. A stop carries the slide, its question and options, the controls, and passages from earlier slides that match the question.
+**Start autopilot** in the panel, or `__elb.autopilot.start()`, works through routine slides on its own: it presses the course's play button (also when the player has faded it out), waits for narration to end, opens reveal cards and tabs once each (collapsed toggles such as a flip card's "Open details" first, even when the card face covers them), and presses Next. Once the course announces "Slide complete", a usable Next wins over a question the bridge still sees as unanswered, such as options the course moved into a separate "selected" list. It stops when a slide needs an answer, a confirmation (attest, submit, finish), or something it doesn't recognise, and after repeated failures. A stop carries the slide, its question and options, the controls, and passages from earlier slides that match the question.
 
 It never clicks gated controls, and answers only through `__elb.answer()`, which needs Auto answer on. After pressing Next, if the course announces the next slide before showing it, the autopilot waits for the slide to appear rather than pressing Next again.
 
