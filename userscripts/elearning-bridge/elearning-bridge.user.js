@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.10
+// @version      0.3.11
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -76,7 +76,7 @@
     const settingsLib = globalThis.jcSettings;
     const notifications = globalThis.jcNotifications;
 
-    const VERSION = '0.3.10';
+    const VERSION = '0.3.11';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
@@ -286,6 +286,7 @@
     }
 
     function kindOf(el, role, name) {
+        if (doneAnswers.has(el)) return 'answer';
         if (ANSWER_ROLES.has(role) || toggleGroupOf(el)
             || el.closest('[role=radiogroup],[role=listbox],[role=group][aria-label*="answer" i]')) return 'answer';
         const inPlayer = !!el.closest(PLAYER_BOX);
@@ -304,11 +305,23 @@
 
     // EasyLlama labels quiz slides with a "QUIZ" line; the page holds only
     // the current slide. Cached briefly: kindOf runs once per control.
-    const QUIZ_LABEL = /^\s*(quiz|knowledge check)\s*$/im;
+    // The page can still hold the previous slide's quiz: a label counts only
+    // if no answer control of a finished slide comes after it.
+    const QUIZ_LABEL = /^\s*(quiz|knowledge check)\s*$/i;
     let quizCache = { t: 0, v: false };
     function isQuizSlide() {
-        if (Date.now() - quizCache.t > 250) quizCache = { t: Date.now(), v: QUIZ_LABEL.test(document.body?.innerText || '') };
+        if (Date.now() - quizCache.t > 250) quizCache = { t: Date.now(), v: currentQuizLabel() };
         return quizCache.v;
+    }
+    function currentQuizLabel() {
+        if (!document.body) return false;
+        let last = null;
+        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+            if (QUIZ_LABEL.test(n.nodeValue) && !n.parentElement?.closest(`${LIVE_ANNOUNCE},[data-elb-panel]`)) last = n;
+        }
+        if (!last) return false;
+        return !doneList.some((el) => el.isConnected && (last.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
     }
 
     function describe(el) {
@@ -436,6 +449,7 @@
     let announcedSlide = null;
     let completedSlide = null;
     const doneAnswers = new WeakSet();
+    let doneList = [];
     const headingsShown = () => deepAll(document, 'h1,h2,h3,h4,h5,h6,[role=heading]')
         .filter((h) => !h.closest('[data-elb-panel]') && visibility(h).visible && h.innerText.trim());
     const firstHeading = () => headingsShown()[0] || null;
@@ -460,8 +474,15 @@
                 completedSlide = { n: shown ? shown[1] : null, head: lastHeading() };
                 // Answer controls on the page now belong to a finished slide,
                 // even if the course leaves them on the page afterwards.
-                for (const q of collectQuestions()) for (const o of q.options) { const el = resolve(o.id); if (el) doneAnswers.add(el); }
-                for (const c of collectControls(false)) if (c.kind === 'answer') { const el = resolve(c.id); if (el) doneAnswers.add(el); }
+                const done = (el) => {
+                    if (!el || doneAnswers.has(el)) return;
+                    doneAnswers.add(el);
+                    doneList.push(el);
+                };
+                for (const q of collectQuestions()) for (const o of q.options) done(resolve(o.id));
+                for (const c of collectControls(false)) if (c.kind === 'answer') done(resolve(c.id));
+                doneList = doneList.filter((el) => el.isConnected).slice(-200);
+                quizCache.t = 0;
             }
             const sn = announce && text.match(/^Slide (\d+) of (\d+)$/i);
             if (sn) {
