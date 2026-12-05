@@ -1,0 +1,46 @@
+# E-Learning Bridge
+
+Lets an agent (Claude in Chrome) read and operate e-learning content that sits inside cross-origin iframes, which browser tools on the top page can't see into. It adds a small Pause / Dry run panel to the player page.
+
+Built for Go1 courses served by EasyLlama (`*.mygo1.com` → `scorm.go1static.com` → `*.easyllama.com`). Other hosts work after adding their origins to `@match` and `ALLOWED_ORIGINS`.
+
+## Install
+
+Open [elearning-bridge.user.js](https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/elearning-bridge/elearning-bridge.user.js) with [Violentmonkey](https://violentmonkey.github.io/) or [Tampermonkey](https://www.tampermonkey.net/) installed. The script must be allowed to run in frames (the default in both).
+
+To drive it with Claude, copy `skill/SKILL.md` to `~/.claude/skills/elearning-course/SKILL.md`.
+
+## How it works
+
+A copy runs in every matched frame. The copy in the top page is the hub; it exposes `window.__elb`, which Claude in Chrome's `javascript_tool` can call. Commands travel down the frame tree with `postMessage`, and replies travel back up, each parent adding its iframe's position so element rectangles come back in top-page coordinates.
+
+## API
+
+All calls are async and return plain objects.
+
+| Call | Does |
+|---|---|
+| `__elb.snapshot({ full, textMax })` | Per content frame: headings, visible text, controls (id, role, accessible name, kind, disabled, state, rect), media, question groups, sniffed SCORM progress, and a fingerprint. `full: true` includes hidden controls. |
+| `__elb.act(id, { confirm, timeout })` | Clicks a control, waits for the DOM to change and settle, and retries once with keyboard activation if nothing changed. |
+| `__elb.play(id)` / `__elb.waitMedia(id, { timeout })` | Starts a video or audio element / waits for its `ended` event. Reports `playedPct` from the media's played ranges. |
+| `__elb.scrollEnd(frameId)` | Scrolls a frame's scroll containers to the bottom, for pages that unlock on scroll. |
+| `__elb.waitForChange({ timeout })` | Waits until any frame's content changes. |
+| `__elb.progress()` | SCORM values seen in `postMessage` traffic (`cmi.core.lesson_status` and similar). Experimental. |
+| `__elb.pause(reason)` / `resume()` / `setDryRun(bool)` | Same as the panel buttons. |
+| `__elb.log(n)` / `note(text)` / `transcript()` | Action log (last 500 entries, kept for the tab session), free-text notes, and every distinct page's text seen so far. |
+
+## Safety rules
+
+Enforced inside the frame that owns the element, whatever the caller asks:
+
+- **Answer choices** (radios, checkboxes, options, anything in a radiogroup or listbox) are never clicked. They return `answer_requires_user`.
+- **Gated controls** (attest, certify, acknowledge, agree, sign, submit, finish, complete course, exit, confirm, check answer) return `needs_confirmation` unless called with `confirm: true`.
+- **Paused**: nothing runs. Three real failures in a row (no effect, stale element, frame not answering) pause automatically.
+- **Dry run**: reports what would happen without doing it.
+- No cookies, storage, or URL query strings are read or reported. Frame URLs are shown as origin and path only.
+
+## Limits
+
+- Clicks are synthetic (`isTrusted: false`). Content that ignores synthetic events needs a real click at the `rect` the bridge reports; when an action has no effect the result includes `coordinateFallback`. The rect ignores CSS transforms on iframes.
+- `play()` can be refused by the browser's autoplay policy (`play_blocked`); clicking the player's own play control usually works instead.
+- Answer and gated detection rely on roles and button wording. Check the first few pages in dry run.
