@@ -37,7 +37,7 @@ When a slide shows no slide number yet, the autopilot opens the course's navigat
 
 Each course gets a record in the script's storage, so it survives reloads, closed tabs and browser restarts: the chapter outline from the course menu, and per slide, its chapter and lesson, every line of text it showed (slides that reveal content in steps keep all of it), caption-track transcripts, screen-reader announcements, questions and options, the answer chosen (by you or the agent) and the result the course announced. No URLs, cookies or tokens are stored. `__elb.record()` lists it, `__elb.search(text)` finds passages, `__elb.clearRecord()` deletes it.
 
-Notifications fire when the bridge pauses (except from the panel), when a gated control needs confirmation, when the course reports completion, and when the agent calls `__elb.notify()`. The same message is not repeated within 30 seconds.
+Notifications fire when the bridge pauses (except from the panel), when a gated control needs confirmation, when the course reports completion, and when the agent calls `__elb.notify()`. The same message is not repeated within 30 seconds. The in-page "Question waiting" and "Confirmation needed" messages close by themselves once the slide no longer needs that, and "Autopilot stopped" closes when the autopilot starts again; others stay until dismissed.
 
 ## How it works
 
