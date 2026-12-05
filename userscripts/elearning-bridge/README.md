@@ -12,7 +12,7 @@ To drive it with Claude, copy `skill/SKILL.md` to `~/.claude/skills/elearning-co
 
 ## Panel
 
-Starts collapsed in the top-right corner, showing only its state (active, paused or dry run). The + / – button shows or hides Pause, Dry run and the settings. To move it, drag the ⠿ grip, click the grip to jump to the next corner, or focus the grip and press the arrow keys (hold Shift to move further). Position and collapsed state are remembered.
+Starts collapsed in the top-right corner, showing only its state (active, autopilot, paused or dry run). The + / – button shows or hides Start autopilot, Pause, Dry run, the current slide with its next step, and the settings. To move it, drag the ⠿ grip, click the grip to jump to the next corner, or focus the grip and press the arrow keys (hold Shift to move further). Position and collapsed state are remembered.
 
 ## Settings
 
@@ -23,6 +23,17 @@ In the Violentmonkey menu on the player page. Changes apply in every frame witho
 | Keep playing when tab is hidden | On | The page always sees itself as visible and focused (`document.hidden`, `visibilityState`, `hasFocus()`), and never receives `visibilitychange` or page-level `blur` / `focusout` events. Focus changes between buttons and fields still work. Turning it off restores the real values at once. |
 | Auto answer questions | Off | Lets answer choices be clicked when the call also passes `answer: true`. |
 | Notifications | On | Desktop notification plus a message in the player page when the course needs you. |
+| Resume autopilot after reload | Off | If the autopilot was running when the page reloaded, start it again. Off: a reload leaves it stopped. |
+
+## Autopilot
+
+**Start autopilot** in the panel, or `__elb.autopilot.start()`, works through routine slides on its own: it presses the course's play button (also when the player has faded it out), waits for narration to end, opens reveal cards and tabs once each, and presses Next. It stops when a slide needs an answer, a confirmation (attest, submit, finish), or something it doesn't recognise, and after repeated failures. A stop carries the slide, its question and options, the controls, and passages from earlier slides that match the question.
+
+It never clicks gated controls, and answers only through `__elb.answer()`, which needs Auto answer on.
+
+## Course record
+
+Each course gets a record in the script's storage, so it survives reloads, closed tabs and browser restarts: per slide, the text, caption-track transcripts, screen-reader announcements, questions and options, the answer chosen (by you or the agent) and the result the course announced. No URLs, cookies or tokens are stored. `__elb.record()` lists it, `__elb.search(text)` finds passages, `__elb.clearRecord()` deletes it.
 
 Notifications fire when the bridge pauses (except from the panel), when a gated control needs confirmation, when the course reports completion, and when the agent calls `__elb.notify()`. The same message is not repeated within 30 seconds.
 
@@ -36,7 +47,12 @@ All calls are async and return plain objects.
 
 | Call | Does |
 |---|---|
-| `__elb.status()` | Paused and dry-run state, settings, whether the shared libraries loaded, and known frames. |
+| `__elb.status()` | Paused and dry-run state, settings, whether the shared libraries loaded, known frames, autopilot state, and the last event number. |
+| `__elb.page()` | The current slide: number, title, text, questions with option ids, controls grouped (advance, media, gated, back, other, plus player and course-chrome names), media state, and `needs`: `answer`, `next`, `wait_media`, `play`, `confirm`, `interact`, `wait` or `no_course`. |
+| `__elb.events({ since, wait, types })` | Events after number `since`: `slide`, `needs`, `answered`, `feedback`, `announce`, `media`, `autopilot`, `complete`, `error`. With `wait` (ms, up to 40000) it waits for the next one. |
+| `__elb.autopilot.start()` / `stop()` / `status()` / `wait({ timeout })` | Runs the autopilot. `wait` returns when it stops (or at the timeout) with the stop details. |
+| `__elb.answer(id)` | Clicks an answer option (Auto answer must be on), returns the choice and the course's feedback (`correct`, `incorrect`, `unknown`), records both, and restarts the autopilot if a question stopped it. |
+| `__elb.record({ key, full })` / `search(text)` / `clearRecord()` | The course record: summary, one slide, or everything; passages matching some text; delete. |
 | `__elb.snapshot({ full, textMax })` | Per content frame: headings, visible text, controls (id, role, accessible name, kind, disabled, state, rect), media, question groups (including Yes/No toggle buttons), sniffed SCORM progress, and a fingerprint. `full: true` includes hidden controls. |
 | `__elb.act(id, { confirm, answer, timeout })` | Clicks a control, waits for the DOM to change and settle, and retries once with keyboard activation if nothing changed. |
 | `__elb.play(id)` / `__elb.waitMedia(id, { timeout })` | Starts a video or audio element / waits for its `ended` event. Reports `playedPct` from the media's played ranges. |
@@ -64,4 +80,5 @@ Enforced inside the frame that owns the element, whatever the caller asks:
 - Clicks are synthetic (`isTrusted: false`). Content that ignores synthetic events needs a real click at the `rect` the bridge reports; when an action has no effect the result includes `coordinateFallback`. The rect ignores CSS transforms on iframes. Close the in-page message first (`dismiss()`): while it is open, real clicks land on it.
 - `play()` can be refused by the browser's autoplay policy (`play_blocked`); clicking the player's own play control usually works instead.
 - Answer and gated detection rely on roles and button wording. Check the first few pages in dry run.
+- Slide numbers come from "Slide N of M" text (EasyLlama); other players get a slide key from the heading and text.
 - Accessible names can include text that is only for screen readers, such as "Incorrect" on an answer button. Confirm results against a screenshot.

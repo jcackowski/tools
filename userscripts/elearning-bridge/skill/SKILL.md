@@ -5,54 +5,41 @@ description: Work through an interactive e-learning course in the user's browser
 
 # E-learning course runner
 
-Drives a course through `window.__elb`, exposed by the E-Learning Bridge userscript on the player page. Claude in Chrome's `read_page`, `find` and `javascript_tool` only see the top page; the course lives in cross-origin iframes, so everything goes through the bridge.
+Drives a course through `window.__elb`, exposed by the E-Learning Bridge userscript on the player page. The course lives in cross-origin iframes that Claude in Chrome's page tools can't see into, so everything goes through the bridge. The bridge does the routine work (autopilot) and keeps the course content and answers in its own storage; Claude only decides what the autopilot hands over.
 
 ## Before starting
 
 1. Select the browser and open or reuse the player tab the user names.
-2. `javascript_tool`: `await __elb.status()`. If `__elb` is undefined, the userscript isn't installed or enabled: stop and tell the user. If `frames` is empty, the course hasn't loaded: take a screenshot and ask. Note `settings.autoAnswer` and `settings.notify`.
-3. Run the first two or three steps with `__elb.setDryRun(true)` and show the user what would happen. Turn dry run off only after they agree.
+2. `javascript_tool`: `__elb.status()`. If `__elb` is undefined, the userscript isn't installed or enabled: stop and tell the user. Note `settings.autoAnswer`.
+3. `await __elb.page()`. If `needs.type` is `no_course`, the player hasn't opened: click the LMS page's own Resume or Start button, then check again.
 
-## Calls and time limits
+## Run
 
-`javascript_tool` calls time out after 45 seconds. For anything longer (a run of slides, a long video), start the work in the page without awaiting it, keep its state on `window`, and check it with short calls that wait at most about 40 seconds.
+`javascript_tool` calls time out after 45 seconds, so every wait is capped at about 38 seconds.
 
-## Loop
+1. `__elb.autopilot.start()`.
+2. `await __elb.autopilot.wait({ timeout: 38000 })`. While `running` is true, call it again. When it returns with `stop`, handle `stop.reason`:
+   - **`answer`**: `stop.question` has the options and their ids, `stop.asks` the question text, `stop.related` matching passages from earlier slides. Need more? `__elb.search('<terms>')` or `__elb.record({ key })`. Then:
+     - Auto answer on: `await __elb.answer(optionId)`. It returns `result` (`correct`, `incorrect`, `unknown`) and restarts the autopilot. Tell the user the choice, its basis and the result in one line, then go back to step 2.
+     - Auto answer off: show the question, your suggested answer and its basis, and wait for the user to click. Then `__elb.autopilot.start()`.
+   - **`confirm`**: a gated control (attest, submit, finish, exit). Name it and what it does, and wait for a clear yes in chat. Then `__elb.act(stop.needs.id, { confirm: true })` and `__elb.autopilot.start()`. Approval covers that one control.
+   - **`unknown`**, **`stuck`**, **`act_failed`**, **`play_failed`**: read `stop.choices`, `stop.text` and `__elb.page()`. Act with `__elb.act(id)` if the next step is clear, then restart. Take a screenshot only if the data doesn't explain it.
+   - **`paused`**: the user or three failures paused the bridge. Wait for the user.
+   - **`complete`** or the last slide done: report, with `__elb.record()`.
 
-Repeat until the course reports completion or something needs the user:
+Answer from the course's own content (`stop.related`, `search`, `record`), not general knowledge, and say which slide it came from.
 
-1. **Read.** `await __elb.snapshot()`. Keep course content in mind for later questions; `__elb.transcript()` returns every page seen. On a page with media, also call `__elb.captions({ mediaId })`: tracks with cues give the full transcript up front. After narration ends, `__elb.captions({ since })` (with the previous `liveTotal`) returns the caption lines and announcements shown since the last call. Record what matters with `__elb.note()`.
-2. **Decide**, in this order:
-   - Unwatched media (`paused`, `playedPct` < 95, not `endedEvent`): click the player's own play control if there is one, otherwise `__elb.play(id)`. Then `__elb.waitMedia(id, { timeout: 30000 })` in a loop until `reason` is `ended`. A `paused` reason means something stopped it: re-read before acting.
-   - Narrated slides (media playing on its own, no advance control yet): `__elb.waitForControl({ kind: 'advance', timeout: 30000 })`. The course swaps its pause button for "Next slide" when narration ends, so a found advance control is the signal to move on; repeat on timeout.
-   - Unvisited reveals (tabs, accordions, hotspots, cards; `state` without `expanded: true`, `selected: true` or a visited `classHints`): click each once.
-   - Questions (`questions` not empty, or controls of kind `answer`): see below.
-   - Advance controls (`kind: advance`) that aren't disabled.
-   - Nothing enabled to press: `__elb.scrollEnd(frameId)`, then `__elb.waitForChange()`, then re-read.
-3. **Act.** `await __elb.act(id)`. Act on one control per call and only with ids from the latest snapshot.
-4. **Verify.** A result is good when `ok` is true and `changed` is true. Compare the next snapshot's `fingerprint` and headings with the previous ones; the same fingerprint after an advance means it didn't advance.
+## Screenshots
 
-## Questions
-
-- **Auto answer off:** show the prompt and options, suggest an answer with the course passage it rests on, quoted from the transcript, and call `__elb.notify('Question waiting', '<slide and prompt>')`. Stop and let the user click.
-- **Auto answer on:** choose from the transcript, record the choice and its basis with `__elb.note()`, then `act(id, { answer: true })`.
-- Either way, judge the result from a screenshot. Accessible names can carry screen-reader-only text (an answer button named "Incorrect Yes" was shown as correct on screen).
-
-## Stop and ask the user when
-
-- A result has `reason: needs_confirmation`. Name the control and what it does (attestation, submit, finish, exit) and wait for a clear yes in chat. Only then call `act(id, { confirm: true })`. Approval covers that one control. The bridge has already notified the user.
-- The bridge is paused (`paused: true`), whether from the panel, after three failures, or for any other reason. The user may be doing something by hand: re-read the snapshot after they resume.
-- `no_effect` comes back. Call `__elb.dismiss()`, then try once with a real click: convert `coordinateFallback` (top-page CSS pixels) to the screenshot's coordinate frame by multiplying by `screenshotWidth / viewport.w`, then click its centre with the `computer` tool. If that also changes nothing, stop.
-- The page shows anything unexpected: an error, a login prompt, a modal not part of the course, or a fingerprint that doesn't change across two attempts.
-
-When stopping for any of these, call `__elb.notify()` with what's needed, unless the bridge already did.
+Only when the bridge data can't explain the state: `unknown` or `stuck` stops, a click that returns `no_effect` (call `__elb.dismiss()` first, then click `coordinateFallback` with the `computer` tool, scaled by `screenshotWidth / viewport.w`), or the user reports something the data doesn't show. Judge answer results from `result`, not from button names: those can carry screen-reader-only text such as "Incorrect".
 
 ## Never
 
-- Read or print cookies, storage, or full URLs of the player frames (they carry session tokens). Use frame `url` from the bridge, which is origin and path with token-like segments redacted.
-- Use fixed sleeps as a progress check. Wait with `act`, `waitMedia`, `waitForControl` or `waitForChange`, then confirm with a snapshot.
+- Read or print cookies, storage, or full URLs of the player frames. Use the bridge's redacted frame `url`.
+- Use fixed sleeps. Wait with `autopilot.wait`, `events({ since, wait })`, `waitForControl` or `waitForChange`.
 - Click answer choices while Auto answer is off, or anything gated without the user's yes in chat.
+- Delete the record (`clearRecord`) without the user asking.
 
 ## Log
 
-`__elb.note(text)` records decisions (for example "answered B for Q3 from lesson 2"). At the end or when stopping, show the last entries of `__elb.log(50)`.
+`__elb.note(text)` records decisions. At the end or when stopping, show `__elb.record()` (answers and results) and the last entries of `__elb.log(30)`.

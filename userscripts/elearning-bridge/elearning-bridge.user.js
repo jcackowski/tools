@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         E-Learning Bridge
 // @namespace    github.com/jcackowski/tools
-// @version      0.2.1
+// @version      0.3.0
 // @description  Exposes the state of e-learning content inside cross-origin iframes to the top page, so an agent can read it and act on it safely.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -49,6 +49,16 @@
  *     (_shared/notifications.js) when the course needs the user.
  *   The hub broadcasts every change to the frames, so changes apply without
  *   a reload.
+ *   - Resume autopilot after reload: off by default, so a reload leaves the
+ *     autopilot stopped.
+ * - Each content frame keeps a model of its slide (number, text, questions,
+ *   grouped controls, media, and `needs`: what the slide is waiting for) and
+ *   pushes events when the slide, its needs or an answer selection change,
+ *   plus media and screen-reader announcement events.
+ * - The hub numbers the events, keeps a per-course record in script storage
+ *   (slide text, transcripts, questions, answers, results) and runs the
+ *   autopilot, which handles play / wait / Next itself and stops when a
+ *   slide needs an answer, a confirmation, or something it doesn't know.
  * - Safety rules are enforced in the frame that owns the element: answer
  *   choices need the auto-answer setting and `answer: true`, gated controls
  *   (attest, submit, finish, ...) need `confirm: true`, nothing runs while
@@ -66,7 +76,7 @@
     const settingsLib = globalThis.jcSettings;
     const notifications = globalThis.jcNotifications;
 
-    const VERSION = '0.2.1';
+    const VERSION = '0.3.0';
     const NS = 'elb:v1';
     const ALLOWED_ORIGINS = [
         /^https:\/\/[\w-]+\.mygo1\.com$/,
@@ -77,7 +87,12 @@
         keepActive: { label: 'Keep playing when tab is hidden', default: true },
         autoAnswer: { label: 'Auto answer questions', default: false },
         notify: { label: 'Notifications', default: true },
+        autoResume: { label: 'Resume autopilot after reload', default: false },
     };
+    // Course chrome and media-player controls: listed, never explored.
+    const CHROME = /^(open course navigation|course navigation|menu|settings|help|feedback|close|skip to (main )?content)$/i;
+    const PLAYER = /\b(pause|rewind|forward|backward|skip|mute|unmute|volume|full ?screen|captions?|subtitles?|playback|seek|picture-in-picture|chapters|descriptions|audio track|progress)\b/i;
+    const PLAYER_BOX = '.vjs-control-bar,.vjs-modal-dialog,.vjs-menu,.vjs-text-track-settings';
     const GATED = /\b(attest\w*|certif\w*|acknowledg\w*|i agree|agree|e-?sign\w*|signature|submit\w*|finish\w*|complete (the )?(course|training)|exit|confirm\w*|check( my)? answers?)\b/i;
     const ADVANCE = /^(next|continue|start|begin|resume|proceed|let'?s go)\b|^[→›»>]$/i;
     const BACK = /^(back|previous|prev)\b|^[←‹«<]$/i;
@@ -213,13 +228,20 @@
         return el.hasAttribute('tabindex') ? 'focusable' : 'clickable';
     }
 
+    // `faded`: laid out and clickable but at opacity 0, such as player
+    // controls that fade out while media plays. `hiddenBy` says why an
+    // element counts as hidden.
     function visibility(el) {
         const r = el.getBoundingClientRect();
-        if (r.width < 2 || r.height < 2) return { visible: false };
-        const shown = el.checkVisibility
-            ? el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-            : getComputedStyle(el).visibility !== 'hidden';
-        if (!shown || el.closest('[aria-hidden="true"],[inert]')) return { visible: false };
+        if (r.width < 2 || r.height < 2) return { visible: false, hiddenBy: 'size' };
+        if (el.closest('[aria-hidden="true"],[inert]')) return { visible: false, hiddenBy: 'aria-hidden' };
+        let faded = false;
+        if (el.checkVisibility) {
+            if (!el.checkVisibility({ visibilityProperty: true })) return { visible: false, hiddenBy: 'css' };
+            faded = !el.checkVisibility({ opacityProperty: true });
+        } else if (getComputedStyle(el).visibility === 'hidden') {
+            return { visible: false, hiddenBy: 'css' };
+        }
         const cx = r.left + r.width / 2;
         const cy = r.top + r.height / 2;
         const inView = cx >= 0 && cy >= 0 && cx < innerWidth && cy < innerHeight;
@@ -230,7 +252,7 @@
             obscured = !!hit && hit !== el && !el.contains(hit) && !hit.contains(el);
         }
         return {
-            visible: true, inView, obscured,
+            visible: true, faded, inView, obscured,
             rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
         };
     }
@@ -266,10 +288,14 @@
     function kindOf(el, role, name) {
         if (ANSWER_ROLES.has(role) || toggleGroupOf(el)
             || el.closest('[role=radiogroup],[role=listbox],[role=group][aria-label*="answer" i]')) return 'answer';
+        const inPlayer = !!el.closest(PLAYER_BOX);
+        if (inPlayer && !/^play\b/i.test(name)) return 'player';
         if (GATED.test(name)) return 'gated';
         if (ADVANCE.test(name)) return 'advance';
         if (BACK.test(name)) return 'back';
         if (/\b(play|replay|watch)\b/i.test(name)) return 'media';
+        if (PLAYER.test(name)) return 'player';
+        if (CHROME.test(name)) return 'chrome';
         return 'other';
     }
 
@@ -402,6 +428,7 @@
             if (liveLines.at(-1)?.text === text) continue;
             liveLines.push({ t: new Date().toISOString(), source: announce ? 'announcement' : 'caption', text });
             if (liveLines.length > 1000) liveLines.shift();
+            emitEvent('announce', { source: announce ? 'announcement' : 'caption', text });
         }
     }
 
@@ -498,7 +525,7 @@
     }
 
     function findControl(kind, nameRe) {
-        return collectControls(false).find((c) => !c.disabled && !c.obscured
+        return collectControls(false).find((c) => !c.disabled && !c.obscured && !c.faded
             && (!kind || c.kind === kind) && (!nameRe || nameRe.test(c.name))) || null;
     }
 
@@ -530,6 +557,128 @@
             const tt = setTimeout(() => finish(findControl(kind, re)), timeout);
             check();
         });
+    }
+
+    // ---------- Slide model and pushed events (content frames) ----------
+
+    // Some players put the answer's result in the button's accessible name
+    // ("Incorrect Yes"); the choice itself is the rest.
+    const cleanName = (n) => String(n || '').replace(/^(correct|incorrect)\b[\s:,.-]*(?=\S)/i, '');
+    const isSelected = (o) => ['pressed', 'checked', 'selected'].some((k) => o.state?.[k] === 'true');
+    const brief = (c) => ({
+        id: c.id, name: c.name,
+        ...(c.disabled ? { disabled: true } : {}), ...(c.faded ? { faded: true } : {}),
+        ...(c.obscured ? { obscured: true } : {}), ...(Object.keys(c.state).length ? { state: c.state } : {}),
+    });
+    const EXPLORE_ROLES = new Set(['button', 'tab', 'clickable', 'focusable', 'pointer-only', 'menuitem', 'switch']);
+
+    // What the slide is waiting for, in priority order.
+    function needsOf({ questions, controls, media }) {
+        const usable = (c) => c.visible && !c.faded && !c.obscured && !c.disabled;
+        const open = questions.find((q) => !q.answered);
+        if (open) return { type: 'answer', options: open.options.map((o) => o.id) };
+        const next = controls.find((c) => c.kind === 'advance' && usable(c));
+        if (next) return { type: 'next', id: next.id, name: next.name };
+        const playing = media.find((m) => m.state === 'playing');
+        if (playing) return { type: 'wait_media', mediaId: playing.id, remaining: playing.remaining };
+        const idle = media.find((m) => m.state === 'paused' && (m.playedPct ?? 0) < 95);
+        if (idle) {
+            // Prefer a visible play control, then one faded out by the player,
+            // then any; the media element itself is the last resort.
+            const plays = controls.filter((c) => c.kind === 'media' && /^play\b/i.test(c.name) && !c.disabled);
+            const play = plays.find(usable) || plays.find((c) => c.visible) || plays[0];
+            return { type: 'play', id: play?.id || null, name: play?.name || null, mediaId: idle.id };
+        }
+        const gated = controls.find((c) => c.kind === 'gated' && c.visible && !c.disabled);
+        if (gated) return { type: 'confirm', id: gated.id, name: gated.name };
+        const explore = controls.filter((c) => c.kind === 'other' && usable(c) && EXPLORE_ROLES.has(c.role))
+            .slice(0, 12).map(brief);
+        if (explore.length) return { type: 'interact', candidates: explore };
+        return { type: 'wait' };
+    }
+
+    function frameModel({ textMax = 1500 } = {}) {
+        const pt = pageText(textMax);
+        const full = (document.body?.innerText || '');
+        const m = full.match(/\bSlide (\d+) of (\d+)\b/i);
+        const controls = collectControls(true);
+        const media = [...deepAll(document, 'video,audio')].map(mediaInfo).filter((x) => x.duration > 0).map((x) => ({
+            id: x.id, tag: x.tag, state: x.ended ? 'ended' : x.paused ? 'paused' : 'playing',
+            t: x.t, duration: x.duration, remaining: +Math.max(0, x.duration - x.t).toFixed(1), playedPct: x.playedPct,
+            captionTracks: x.tracks.length,
+        }));
+        const questions = collectQuestions().map((q) => {
+            const options = q.options.map((o) => ({ id: o.id, name: cleanName(o.name), selected: isSelected(o) }));
+            return { prompt: q.prompt, options, answered: options.some((o) => o.selected) };
+        });
+        // Sentences that ask something; often the real question when the
+        // group's own label is generic ("Choose the correct answer").
+        const asks = [...new Set(full.split(/\n+/).map((l) => l.trim()).filter((l) => /\?$/.test(l) && l.length > 8))].slice(0, 3);
+        const shown = controls.filter((c) => c.visible);
+        const group = (k) => shown.filter((c) => c.kind === k).map(brief);
+        const title = pt.headings[0] || '';
+        return {
+            frameId: FRAME_ID, url: HERE,
+            slide: m ? { n: +m[1], total: +m[2] } : null,
+            key: m ? `slide-${m[1]}` : `page-${hash(title + full.slice(0, 300))}`,
+            title, headings: pt.headings, text: pt.text, asks,
+            needs: needsOf({ questions, controls, media }),
+            questions,
+            choices: {
+                advance: group('advance'), media: group('media'), gated: group('gated'), back: group('back'),
+                other: group('other'),
+                player: [...new Set(shown.filter((c) => c.kind === 'player').map((c) => c.name))],
+                chrome: [...new Set(shown.filter((c) => c.kind === 'chrome').map((c) => c.name))],
+            },
+            media,
+            hasContent: !!(m || media.length || shown.some((c) => !['chrome', 'player'].includes(c.kind))),
+        };
+    }
+
+    function emitEvent(event, data = {}) {
+        sendUp({ ns: NS, dir: 'up', reqId: 'event', frameId: FRAME_ID, payload: { event, ...data }, offset: { x: 0, y: 0 } });
+    }
+
+    // Recomputes the model at most every 500 ms after DOM changes and pushes
+    // what changed: slide, what the slide needs, and answer selections.
+    const watchState = { timer: null, last: 0, key: null, needs: null, picks: '' };
+    function scheduleWatch() {
+        if (watchState.timer) return;
+        watchState.timer = setTimeout(runWatch, Math.max(150, 500 - (Date.now() - watchState.last)));
+    }
+    function runWatch() {
+        watchState.timer = null;
+        watchState.last = Date.now();
+        let m;
+        try {
+            m = frameModel({ textMax: 0 });
+        } catch (err) {
+            emitEvent('error', { where: 'watch', error: clip(err?.message || err, 200) });
+            return;
+        }
+        if (!m.hasContent) return;
+        if (m.key !== watchState.key) {
+            watchState.key = m.key;
+            watchState.picks = '';
+            emitEvent('slide', { key: m.key, slide: m.slide, title: m.title });
+        }
+        const needsSig = `${m.key}|${m.needs.type}|${m.needs.id || ''}`;
+        if (needsSig !== watchState.needs) {
+            watchState.needs = needsSig;
+            emitEvent('needs', { key: m.key, slide: m.slide, needs: m.needs });
+        }
+        const picks = m.questions.map((q) => q.options.filter((o) => o.selected).map((o) => o.name).join(', ')).join(' | ');
+        if (picks !== watchState.picks) {
+            watchState.picks = picks;
+            const q = m.questions.find((x) => x.answered);
+            if (q) {
+                emitEvent('answered', {
+                    key: m.key, prompt: m.asks[0] || q.prompt,
+                    choice: q.options.filter((o) => o.selected).map((o) => o.name).join(', '),
+                    options: q.options.map((o) => o.name),
+                });
+            }
+        }
     }
 
     function waitMediaEnd(m, timeout) {
@@ -671,6 +820,7 @@
         try {
             if (cmd === 'ping') payload = { url: HERE };
             else if (cmd === 'snapshot') payload = frameSnapshot(args);
+            else if (cmd === 'model') payload = { isTop: IS_TOP, ...frameModel(args) };
             else if (cmd === 'act') payload = await frameAct(args);
             else if (cmd === 'waitChange') payload = { changed: await waitChange(args.before ?? fingerprint(), args.timeout) };
             else if (cmd === 'captions') {
@@ -726,6 +876,17 @@
                 liveTimer = setTimeout(scanLive, 100);
             }).observe(document.documentElement, { subtree: true, childList: true, characterData: true });
             scanLive();
+            new MutationObserver(scheduleWatch)
+                .observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+            for (const type of ['play', 'pause', 'ended']) {
+                document.addEventListener(type, (e) => {
+                    const el = e.target;
+                    if (!el.matches?.('video,audio') || !(el.duration > 0)) return;
+                    emitEvent('media', { state: type === 'play' ? 'playing' : type, id: idOf(el), tag: el.tagName.toLowerCase(), t: +el.currentTime.toFixed(1), duration: +el.duration.toFixed(1) });
+                    scheduleWatch();
+                }, true);
+            }
+            scheduleWatch();
         }
     });
 
@@ -825,7 +986,7 @@
         if (d.frameId !== FRAME_ID) frames.set(d.frameId, { url: d.payload?.url ?? frames.get(d.frameId)?.url, seen: Date.now(), offset });
         if (d.reqId === 'hello') return;
         if (d.reqId === 'event') {
-            if (d.payload?.event === 'complete') notify('complete', 'Course complete', `The course reported ${d.payload.key} = ${d.payload.value}.`);
+            onFrameEvent(d.frameId, d.payload || {});
             return;
         }
         const p = pending.get(d.reqId);
@@ -872,11 +1033,6 @@
         };
     }
 
-    async function combinedFingerprint() {
-        const replies = await request('snapshot', { textMax: 600 });
-        return hash(replies.filter((r) => !r.isTop).map((r) => r.fingerprint).sort().join('|'));
-    }
-
     async function act(id, { action = 'click', confirm = false, answer = false, timeout = 8000 } = {}) {
         const frameId = String(id).split(':')[0];
         const base = { paused: state.paused, dryRun: state.dryRun, confirm, answer, timeout };
@@ -884,7 +1040,7 @@
             log('refused', `paused: ${state.pauseReason}`, { id, action });
             return { ok: false, reason: 'paused', pauseReason: state.pauseReason };
         }
-        const before = action === 'click' ? await combinedFingerprint() : null;
+        // Change detection runs inside the frame that owns the element.
         let [r] = await request('act', { ...base, id, action }, frameId, { timeout: timeout + 3000 });
         if (!r) return finishAct({ ok: false, reason: 'frame_no_answer' }, id, action);
         if (!r.ok || r.dryRun || action !== 'click') {
@@ -892,11 +1048,11 @@
             else if (!POLICY_REASONS.has(r.reason)) state.failures++;
             return finishAct(r, id, action);
         }
-        let changed = r.changed || (await combinedFingerprint()) !== before;
+        let changed = r.changed;
         if (!changed) {
             log('retry', 'no visible effect, trying keyboard activation', { id });
             [r] = await request('act', { ...base, id, action, method: 'keyboard' }, frameId, { timeout: timeout + 3000 });
-            changed = !!r && (r.changed || (await combinedFingerprint()) !== before);
+            changed = !!r?.changed;
         }
         if (!r) return finishAct({ ok: false, reason: 'frame_no_answer' }, id, action);
         if (!changed) {
@@ -949,6 +1105,7 @@
         store.set('pauseReason', reason);
         log('pause', reason);
         if (reason !== 'paused from panel') notify('paused', 'Bridge paused', reason);
+        if (pilot.running) pilotHalt('paused', null, { detail: reason });
     }
 
     function resume() {
@@ -964,6 +1121,380 @@
         state.dryRun = !!on;
         store.set('dryRun', state.dryRun);
         log('mode', `dry run ${state.dryRun ? 'on' : 'off'}`);
+    }
+
+    // ---------- Events ----------
+    // Frames push slide, needs, answered, announce and media events; the hub
+    // numbers them so a caller can ask for everything after `since`.
+
+    const events = [];
+    let eventSeq = 0;
+    const eventWaiters = new Set();
+    let listeners = 0;
+    let lastNeeds = null;
+
+    function pushEvent(type, data = {}) {
+        const e = { seq: ++eventSeq, t: new Date().toISOString(), type, ...data };
+        events.push(e);
+        if (events.length > 500) events.shift();
+        for (const w of [...eventWaiters]) w(e);
+        return e;
+    }
+
+    function nextEvent(pred, timeout) {
+        return new Promise((res) => {
+            const done = () => {
+                clearTimeout(tt);
+                eventWaiters.delete(w);
+            };
+            const w = (e) => {
+                if (!pred(e)) return;
+                done();
+                res(e);
+            };
+            const tt = setTimeout(() => {
+                done();
+                res(null);
+            }, timeout);
+            eventWaiters.add(w);
+        });
+    }
+
+    // Counts callers waiting on events, so stops they will handle don't also
+    // alert the user.
+    async function listen(fn) {
+        listeners++;
+        try {
+            return await fn();
+        } finally {
+            listeners--;
+        }
+    }
+
+    async function getEvents({ since = 0, wait = 0, types } = {}) {
+        const match = (e) => e.seq > since && (!types || types.includes(e.type));
+        if (!events.some(match) && wait > 0) await listen(() => nextEvent(match, Math.min(wait, 40000)));
+        return { last: eventSeq, events: events.filter(match).slice(-100) };
+    }
+
+    // ---------- Course record (script storage) ----------
+    // One record per course in GM storage, so it survives reloads, closed
+    // tabs and browser restarts. It holds course content and answers only,
+    // never URLs, cookies or tokens.
+
+    const COURSE = (() => {
+        const m = location.pathname.match(/\/play\/(\d+)/);
+        return m ? `go1-${m[1]}` : `page-${hash(HERE)}`;
+    })();
+    const RECORD_KEY = `record:${COURSE}`;
+    const freshRecord = () => ({ course: COURSE, title: '', created: new Date().toISOString(), slides: {} });
+    let record;
+    try {
+        record = GM_getValue(RECORD_KEY, null);
+    } catch {
+        record = null;
+    }
+    if (!record?.slides) record = freshRecord();
+    let currentKey = null;
+    let saveTimer;
+
+    function saveRecord() {
+        record.updated = new Date().toISOString();
+        if (!record.title) record.title = clip(document.title, 200);
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(() => {
+            try {
+                GM_setValue(RECORD_KEY, record);
+            } catch { /* storage unavailable */ }
+        }, 800);
+    }
+
+    function slideRec(key, info = {}) {
+        record.slides[key] ||= { key, firstSeen: new Date().toISOString() };
+        const s = record.slides[key];
+        if (info.slide) {
+            s.n = info.slide.n;
+            s.total = info.slide.total;
+        }
+        if (info.title) s.title = info.title;
+        return s;
+    }
+
+    // Stores the slide's text, questions and caption-track transcripts.
+    const capturing = new Set();
+    async function captureSlide(frameId, key) {
+        if (capturing.has(key)) return;
+        capturing.add(key);
+        try {
+            const [m] = await request('model', { textMax: 8000 }, frameId, { timeout: 4000 });
+            if (!m || m.key !== key) return;
+            const s = slideRec(key, m);
+            s.text = m.text;
+            s.headings = m.headings;
+            if (m.asks.length) s.asks = m.asks;
+            if (m.questions.length) s.questions = m.questions.map((q) => ({ prompt: q.prompt, options: q.options.map((o) => o.name) }));
+            if (m.media.some((x) => x.captionTracks)) {
+                const [c] = await request('captions', { since: 1e9 }, frameId, { timeout: 15000 });
+                const lines = [];
+                for (const t of c?.tracks || []) {
+                    const withCues = t.tracks.filter((x) => x.cues.length);
+                    const track = withCues.find((x) => /^en/i.test(x.language || 'en')) || withCues[0];
+                    if (track) lines.push(track.cues.map((q) => q.text).join(' '));
+                }
+                if (lines.length) s.transcript = [...new Set(lines)];
+            }
+            saveRecord();
+        } finally {
+            capturing.delete(key);
+        }
+    }
+
+    const FEEDBACK_BAD = /\b(incorrect|not quite|that'?s (wrong|not right)|try again|wrong answer)\b/i;
+    const FEEDBACK_GOOD = /\b(that'?s (correct|right)|correct!|you got it|well done|great job)/i;
+    let pendingAnswer = 0;
+
+    function onFrameEvent(frameId, p) {
+        const { event, ...data } = p;
+        if (event === 'complete') {
+            pushEvent('complete', data);
+            notify('complete', 'Course complete', `The course reported ${data.key} = ${data.value}.`);
+            if (pilot.running) pilotHalt('complete', null);
+            return;
+        }
+        if (event === 'slide') {
+            currentKey = data.key;
+            slideRec(data.key, data).lastSeen = new Date().toISOString();
+            saveRecord();
+            captureSlide(frameId, data.key);
+        } else if (event === 'needs') {
+            currentKey = data.key;
+            lastNeeds = data;
+        } else if (event === 'answered') {
+            const s = slideRec(data.key);
+            const by = Date.now() - pendingAnswer < 15000 ? 'agent' : 'user';
+            if (s.answer?.choice !== data.choice) {
+                s.answer = { prompt: data.prompt, options: data.options, choice: data.choice, by, at: new Date().toISOString() };
+                saveRecord();
+            }
+        } else if (event === 'announce') {
+            const n = data.text.match(/^Slide (\d+) of \d+$/i);
+            if (n) currentKey = `slide-${n[1]}`;
+            if (currentKey) {
+                const s = slideRec(currentKey);
+                s.live ||= [];
+                if (s.live.at(-1) !== data.text) s.live.push(data.text);
+                if (s.live.length > 80) s.live.splice(0, s.live.length - 80);
+                const result = FEEDBACK_BAD.test(data.text) ? 'incorrect' : FEEDBACK_GOOD.test(data.text) ? 'correct' : null;
+                if (result && data.source === 'announcement') {
+                    s.result = result;
+                    s.feedback = clip(data.text, 300);
+                    pushEvent('feedback', { key: currentKey, result, text: s.feedback });
+                }
+                saveRecord();
+            }
+        } else if (event === 'media' && data.state === 'ended' && currentKey) {
+            captureSlide(frameId, currentKey);
+        }
+        pushEvent(event, { frameId, ...data });
+        if (event === 'slide' || event === 'needs') renderPanel();
+    }
+
+    const STOPWORDS = new Set('that this with what which from have your about there their they them were been will would could should into when where does more than then also only just like some such these those other each very dont choose correct answer answers select'.split(' '));
+    function search(q, n = 5) {
+        const words = [...new Set((String(q).toLowerCase().match(/[a-z0-9']{4,}/g) || []).filter((w) => !STOPWORDS.has(w)))];
+        if (!words.length) return [];
+        const out = [];
+        for (const s of Object.values(record.slides)) {
+            const body = [s.title, s.text, ...(s.transcript || []), ...(s.live || [])].filter(Boolean).join('\n');
+            const low = body.toLowerCase();
+            const score = words.filter((w) => low.includes(w)).length;
+            if (!score) continue;
+            const best = body.split(/(?<=[.!?])\s+|\n+/)
+                .map((t) => ({ t, k: words.filter((w) => t.toLowerCase().includes(w)).length }))
+                .sort((a, b) => b.k - a.k)[0];
+            out.push({ key: s.key, n: s.n, title: s.title, score, snippet: clip(best?.t, 300) });
+        }
+        return out.sort((a, b) => b.score - a.score).slice(0, n);
+    }
+
+    function recordApi({ key, full = false } = {}) {
+        if (key) return record.slides[key] || null;
+        const slides = Object.values(record.slides).sort((a, b) => (a.n ?? 1e9) - (b.n ?? 1e9));
+        if (full) return { ...record, slides };
+        return {
+            course: record.course, title: record.title, updated: record.updated, count: slides.length,
+            slides: slides.map((s) => ({
+                key: s.key, n: s.n, title: s.title, transcript: !!s.transcript,
+                ...(s.answer ? { answer: s.answer.choice, by: s.answer.by } : {}), ...(s.result ? { result: s.result } : {}),
+            })),
+        };
+    }
+
+    // ---------- Page model ----------
+
+    function pickContent(replies) {
+        const score = (r) => (r.slide ? 1000 : 0) + (r.hasContent ? 100 : 0) + (r.media?.length || 0) * 5
+            + Object.values(r.choices || {}).flat().length;
+        return replies.filter((r) => !r.isTop && r.needs).sort((a, b) => score(b) - score(a))[0] || null;
+    }
+
+    async function page({ textMax = 1500 } = {}) {
+        const replies = await request('model', { textMax });
+        pruneFrames(replies);
+        const m = pickContent(replies);
+        const base = { at: new Date().toISOString(), paused: state.paused, dryRun: state.dryRun, autopilot: pilotStatus() };
+        if (!m) return { ...base, frameId: null, needs: { type: 'no_course' } };
+        currentKey = m.key;
+        const s = slideRec(m.key, m);
+        const { isTop, offset, hasContent, url, ...rest } = m;
+        return { ...base, ...rest, answer: s.answer || null, result: s.result || null };
+    }
+
+    // ---------- Autopilot ----------
+    // Does the routine steps itself (play, wait for narration, Next, open
+    // reveals) and stops with everything needed to decide when a slide needs
+    // an answer, a confirmation, or something it doesn't recognise.
+
+    const pilot = { running: false, runId: 0, steps: 0, lastStop: null, clicked: new Map(), repeat: { sig: '', n: 0 } };
+
+    function pilotStatus() {
+        const ls = pilot.lastStop;
+        return { running: pilot.running, steps: pilot.steps, lastStop: ls ? { reason: ls.reason, at: ls.at, slide: ls.slide, key: ls.key } : null };
+    }
+
+    function stopPackage(pg) {
+        if (!pg?.frameId) return {};
+        const query = [...(pg.asks || []), pg.questions?.[0]?.prompt, pg.title].filter(Boolean).join(' ');
+        return {
+            slide: pg.slide, key: pg.key, title: pg.title, needs: pg.needs, asks: pg.asks,
+            question: pg.questions.find((q) => !q.answered) || pg.questions[0] || null,
+            choices: { advance: pg.choices.advance, gated: pg.choices.gated, media: pg.choices.media, other: pg.choices.other },
+            text: clip(pg.text, 1500),
+            related: pg.needs.type === 'answer' ? search(query, 3) : [],
+        };
+    }
+
+    function pilotHalt(reason, pg, extra = {}) {
+        pilot.running = false;
+        pilot.runId++;
+        store.set('autopilot', false);
+        pilot.lastStop = { reason, at: new Date().toISOString(), ...stopPackage(pg), ...extra };
+        log('autopilot', `stopped: ${reason}${pg?.slide ? ` on slide ${pg.slide.n}` : ''}`);
+        pushEvent('autopilot', { state: 'stopped', reason, key: pg?.key, slide: pg?.slide });
+        renderPanel();
+        // A caller waiting on events handles the stop itself; the user is
+        // alerted when nobody is listening, and always for confirmations.
+        // A pause has already notified.
+        if (['stopped by user', 'complete', 'paused'].includes(reason)) return;
+        if (listeners > 0 && reason !== 'confirm') return;
+        const where = pg?.slide ? `Slide ${pg.slide.n}` : 'The course';
+        if (reason === 'answer') notify('input', 'Question waiting', `${where}: ${clip(pg?.asks?.[0] || 'a question needs an answer.', 200)}`);
+        else if (reason === 'confirm') notify('confirm', 'Confirmation needed', `${where}: "${clip(pg?.needs?.name, 80)}" needs your OK.`);
+        else notify('stopped', 'Autopilot stopped', `${where}: ${reason.replace(/_/g, ' ')}.`);
+    }
+
+    function pilotStart() {
+        if (pilot.running) return { ok: true, already: true };
+        if (state.paused) return { ok: false, reason: 'paused' };
+        if (state.dryRun) return { ok: false, reason: 'dry_run' };
+        pilot.running = true;
+        pilot.lastStop = null;
+        pilot.repeat = { sig: '', n: 0 };
+        const id = ++pilot.runId;
+        store.set('autopilot', true);
+        log('autopilot', 'started');
+        pushEvent('autopilot', { state: 'running' });
+        renderPanel();
+        pilotLoop(id).catch((err) => {
+            if (pilot.runId === id) pilotHalt('error', null, { error: String(err?.message || err) });
+        });
+        return { ok: true };
+    }
+
+    function pilotStop(reason = 'stopped by user') {
+        if (!pilot.running) return { ok: true, already: true };
+        pilotHalt(reason, null);
+        return { ok: true };
+    }
+
+    const isNav = (e) => e.type === 'needs' || e.type === 'slide';
+
+    async function pilotLoop(id) {
+        const live = () => pilot.running && pilot.runId === id;
+        let noCourse = 0;
+        while (live()) {
+            if (state.paused) return pilotHalt('paused', null, { detail: state.pauseReason });
+            const pg = await page({ textMax: 2500 });
+            if (!live()) return;
+            if (!pg.frameId) {
+                if (++noCourse > 20) return pilotHalt('no_course', null);
+                await nextEvent(isNav, 1500);
+                continue;
+            }
+            noCourse = 0;
+            const nd = pg.needs;
+            const sig = `${pg.key}|${nd.type}|${nd.id || ''}`;
+            pilot.repeat = pilot.repeat.sig === sig ? { sig, n: pilot.repeat.n + 1 } : { sig, n: 1 };
+            if (pilot.repeat.n > 4 && !['wait_media', 'wait', 'interact'].includes(nd.type)) return pilotHalt('stuck', pg);
+            if (nd.type === 'answer') return pilotHalt('answer', pg);
+            if (nd.type === 'confirm') return pilotHalt('confirm', pg);
+            pilot.steps++;
+            if (nd.type === 'next') {
+                const r = await act(nd.id);
+                if (!r.ok) return pilotHalt('act_failed', pg, { act: { reason: r.reason, name: nd.name } });
+            } else if (nd.type === 'wait_media') {
+                const ms = Math.min(90000, ((nd.remaining || 20) + 8) * 1000);
+                await nextEvent((e) => isNav(e) || (e.type === 'media' && e.state !== 'playing'), ms);
+            } else if (nd.type === 'play') {
+                let r = nd.id ? await act(nd.id) : null;
+                if (!r?.ok) r = await act(nd.mediaId, { action: 'play' });
+                if (!r.ok) return pilotHalt('play_failed', pg, { act: { reason: r.reason, error: r.error } });
+                await nextEvent((e) => e.type === 'media' || isNav(e), 3000);
+            } else if (nd.type === 'interact') {
+                const tried = pilot.clicked.get(pg.key) || new Set();
+                pilot.clicked.set(pg.key, tried);
+                const c = nd.candidates.find((x) => !tried.has(x.name));
+                if (!c) {
+                    if (pilot.repeat.n >= 3) return pilotHalt('unknown', pg);
+                    await nextEvent(isNav, 10000);
+                    continue;
+                }
+                tried.add(c.name);
+                const r = await act(c.id);
+                if (!r.ok && !['no_effect', 'disabled'].includes(r.reason)) return pilotHalt('act_failed', pg, { act: { reason: r.reason, name: c.name } });
+            } else {
+                if (pilot.repeat.n >= 3) return pilotHalt('unknown', pg);
+                await nextEvent(isNav, 10000);
+            }
+        }
+    }
+
+    async function pilotWait({ timeout = 38000 } = {}) {
+        if (pilot.running) {
+            await listen(() => nextEvent((e) => e.type === 'autopilot' && e.state === 'stopped', Math.min(timeout, 40000)));
+        }
+        return { ...pilotStatus(), stop: pilot.lastStop, now: lastNeeds };
+    }
+
+    // Answers through the same gates as act() (Auto answer on, answer flag),
+    // records choice and result, and restarts the autopilot if a question
+    // stopped it.
+    async function answer(id, { resume = true } = {}) {
+        const seq0 = eventSeq;
+        pendingAnswer = Date.now();
+        const r = await act(id, { answer: true });
+        if (!r.ok) return r;
+        const fb = events.find((e) => e.seq > seq0 && e.type === 'feedback')
+            || await nextEvent((e) => e.type === 'feedback', 3000);
+        const s = currentKey ? record.slides[currentKey] : null;
+        const choice = cleanName(r.target?.name);
+        if (s && !s.answer) {
+            s.answer = { choice, by: 'agent', at: new Date().toISOString() };
+            saveRecord();
+        }
+        const out = { ok: true, key: currentKey, choice: s?.answer?.choice ?? choice, result: fb?.result || s?.result || 'unknown', feedback: fb?.text || s?.feedback || null };
+        if (resume && !pilot.running && pilot.lastStop?.reason === 'answer') out.autopilot = pilotStart();
+        return out;
     }
 
     // ---------- Panel ----------
@@ -1027,6 +1558,8 @@
         section[data-elb-panel] .elb-dot { width: 8px; height: 8px; border-radius: 50%; background: #5fd68a; flex: none; }
         section[data-elb-panel][data-state="paused"] .elb-dot { background: #f2b84b; }
         section[data-elb-panel][data-state="dry"] .elb-dot { background: #7cc4ff; }
+        section[data-elb-panel][data-state="pilot"] .elb-dot { background: #c3a6ff; }
+        section[data-elb-panel] .elb-slide { margin: 0 0 6px; color: #eef1f6; }
         section[data-elb-panel] button {
             all: unset; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center;
             min-width: 28px; min-height: 28px; padding: 0 10px; border-radius: 6px; cursor: pointer;
@@ -1061,9 +1594,11 @@
         const body = mk('div', { id: 'elb-body', class: 'elb-body' });
         const pauseBtn = mk('button', { type: 'button', 'data-elb-pause': '' });
         const dryBtn = mk('button', { type: 'button', 'data-elb-dry': '', 'aria-pressed': 'false' }, 'Dry run');
+        const pilotBtn = mk('button', { type: 'button', 'data-elb-pilot': '' });
         const actions = mk('div', { class: 'elb-actions' });
-        actions.append(pauseBtn, dryBtn);
-        body.append(actions, mk('ul', { 'data-elb-settings': '', 'aria-label': 'Settings' }));
+        actions.append(pilotBtn, pauseBtn, dryBtn);
+        body.append(actions, mk('p', { class: 'elb-slide', 'data-elb-slide': '' }), mk('ul', { 'data-elb-settings': '', 'aria-label': 'Settings' }));
+        pilotBtn.addEventListener('click', () => (pilot.running ? pilotStop() : pilotStart()));
 
         panel.append(mk('style', {}, PANEL_CSS), head, body, mk('p', { class: 'elb-last', 'data-elb-last': '', role: 'status' }));
 
@@ -1126,8 +1661,18 @@
 
     function renderPanel(entry) {
         if (!panel) return;
-        const word = state.paused ? 'paused' : state.dryRun ? 'dry run' : 'active';
-        panel.dataset.state = state.paused ? 'paused' : state.dryRun ? 'dry' : 'active';
+        const word = state.paused ? 'paused' : state.dryRun ? 'dry run' : pilot.running ? 'autopilot' : 'active';
+        panel.dataset.state = state.paused ? 'paused' : state.dryRun ? 'dry' : pilot.running ? 'pilot' : 'active';
+        panel.querySelector('[data-elb-pilot]').textContent = pilot.running ? 'Stop autopilot' : 'Start autopilot';
+        const nd = lastNeeds;
+        const step = nd && {
+            answer: 'answer the question', next: 'Next', wait_media: `narration, ${Math.round(nd.needs.remaining || 0)}s left`,
+            play: 'press play', confirm: 'your confirmation', interact: 'explore the slide', wait: 'waiting',
+        }[nd.needs.type];
+        const stop = !pilot.running && pilot.lastStop ? ` · stopped: ${pilot.lastStop.reason.replace(/_/g, ' ')}` : '';
+        panel.querySelector('[data-elb-slide]').textContent = nd
+            ? `${nd.slide ? `Slide ${nd.slide.n} of ${nd.slide.total}` : 'Course'} · next step: ${step || nd.needs.type}${stop}`
+            : `Waiting for the course${stop}`;
         panel.querySelector('[data-elb-status]').textContent = word;
         if (panelState.collapsed) panel.setAttribute('data-collapsed', '');
         else panel.removeAttribute('data-collapsed');
@@ -1151,8 +1696,21 @@
             paused: state.paused, pauseReason: state.pauseReason, dryRun: state.dryRun, settings: { ...setting },
             libraries: { settings: !!settingsLib, notifications: !!notifications, gmNotification: typeof GM_notification === 'function' },
             failures: state.failures, frames: [...frames].map(([id, f]) => ({ id, url: f.url, offset: f.offset })),
-            logSize: logEntries.length,
+            logSize: logEntries.length, autopilot: pilotStatus(), course: COURSE, recordSlides: Object.keys(record.slides).length,
+            lastEvent: eventSeq,
         }),
+        page,
+        events: getEvents,
+        autopilot: { start: pilotStart, stop: () => pilotStop(), status: pilotStatus, wait: pilotWait },
+        answer,
+        record: recordApi,
+        search,
+        clearRecord: () => {
+            record = freshRecord();
+            saveRecord();
+            log('record', 'cleared');
+            return { cleared: true };
+        },
         snapshot,
         act,
         play: (id, o = {}) => act(id, { ...o, action: 'play' }),
@@ -1183,5 +1741,14 @@
         buildPanel();
         log('ready', `hub ${FRAME_ID} on ${location.hostname}`);
         request('ping').then(pruneFrames);
+        if (store.get('autopilot', false)) {
+            if (setting.autoResume) {
+                log('autopilot', 'resuming after reload');
+                pilotStart();
+            } else {
+                store.set('autopilot', false);
+                log('autopilot', 'was running before the reload; left stopped (auto-resume is off)');
+            }
+        }
     });
 })();
