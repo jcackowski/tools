@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Declutter
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.0
+// @version      0.3.1
 // @description  Hides unused sidebar sections, banners and shelves on YouTube, expands the subscriptions list, and opens Shorts in the normal player.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -79,18 +79,6 @@
         commandMetadata: { webCommandMetadata: { url: `/watch?v=${videoId}`, webPageType: 'WEB_PAGE_TYPE_WATCH', rootVe: 3832 } },
         watchEndpoint: { videoId },
     });
-
-    // A Shorts page loaded in full (a new tab, a typed address, a reload):
-    // change the address to the watch page before YouTube's app reads it.
-    // Back/forward is left alone, as below.
-    {
-        const videoId = location.pathname.match(SHORTS_ID)?.[1];
-        const navType = performance.getEntriesByType('navigation')[0]?.type;
-        if (videoId && navType !== 'back_forward' && on('redirectShorts')) {
-            const query = location.search.slice(1);
-            history.replaceState(history.state, '', `/watch?v=${videoId}${query ? `&${query}` : ''}${location.hash}`);
-        }
-    }
 
     // Links to a Short: swap the target for the watch page before YouTube
     // acts on it.
