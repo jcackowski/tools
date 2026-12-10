@@ -5,6 +5,7 @@ CSS that changes how websites look, mostly by hiding clutter. Each style applies
 | Style | Site | What it does |
 |---|---|---|
 | [Fandom Declutter](https://raw.githubusercontent.com/jcackowski/tools/main/userstyles/fandom-declutter.user.css) | fandom.com | Hides ads, the featured video, and Fandom UI unrelated to the page's subject. |
+| [Google Voice Dark](https://raw.githubusercontent.com/jcackowski/tools/main/userstyles/google-voice-dark.user.css) | voice.google.com | Switches Google Voice to its built-in dark colors, including the top bar. |
 | [YouTube Declutter](https://raw.githubusercontent.com/jcackowski/tools/main/userstyles/youtube-declutter.user.css) | youtube.com | Hides extra sidebar sections, the footer, the Create button, game shelves, the side-panel dimming and channel banners. |
 
 ## Install
