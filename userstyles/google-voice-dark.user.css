@@ -1,0 +1,37 @@
+/* ==UserStyle==
+@name           Google Voice Dark
+@namespace      github.com/jcackowski/tools
+@version        1.0.0
+@description    Turns on Google Voice's built-in dark palette and darkens the Google bar to match.
+@author         Jay Cackowski
+@homepageURL    https://github.com/jcackowski/tools
+@supportURL     https://github.com/jcackowski/tools/issues
+@license        MIT
+@updateURL      https://raw.githubusercontent.com/jcackowski/tools/main/userstyles/google-voice-dark.user.css
+==/UserStyle== */
+@-moz-document domain("voice.google.com") {
+    /* Voice's Material tokens are light-dark() pairs, so the dark scheme picks their dark values. */
+    html,
+    .gv-root {
+        color-scheme: dark !important;
+    }
+
+    /* The Google bar reads these tokens with light fallbacks. */
+    header#gb {
+        --gm3-sys-color-on-surface: #e3e3e3;
+        --gm3-sys-color-on-surface-variant: #c4c7c5;
+        color: #e3e3e3;
+    }
+    header#gb input,
+    header#gb input::placeholder {
+        color: #c4c7c5;
+    }
+    #gbwa a {
+        color: #c4c7c5;
+    }
+
+    /* The dial field otherwise gets the browser's grey dark-mode input background. */
+    gv-make-call-panel input {
+        background: transparent;
+    }
+}
