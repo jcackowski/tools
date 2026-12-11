@@ -28,7 +28,7 @@ The `CONFIG` object at the top of the script holds the rest:
 Pinterest's grid positions each pin from its measured height and never re-measures, so a pin hidden with CSS would leave a hole. The script instead removes pins from Pinterest's data as the page parses it (`JSON.parse`), before the grid sees them.
 
 - **Shopping pins** have `is_eligible_for_pdp: true`. Shop modules are stories whose `story_type` contains `shop`.
-- **Ads** have `is_promoted: true`, but Pinterest sends that and the other ad fields under random 8-character names, or encrypted into one string, and only restores them after parsing. The script recognises ads by shape instead: one of those fields set to `true` or holding an object, an encrypted string over 1,000 characters (an organic pin's is about 300, an ad's over 3,000), or an ad id where organic pins have numeric ones.
+- **Ads** have `is_promoted: true`, but Pinterest sends that and the other ad fields under random 8-character names, or encrypted into one string, and only restores them after parsing. The script recognises ads by shape instead: one of those fields set to `true` or holding an object, an encrypted string over 1,000 characters (an organic pin's is about 300, an ad's over 3,000), an ad id where organic pins have numeric ones, or a call-to-action button ("Learn more", "Shop now"), which organic pins almost never have.
 - **Sign-up prompts** are hidden with CSS.
 
 ## Notes

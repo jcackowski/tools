@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pinterest Declutter
 // @namespace    github.com/jcackowski/tools
-// @version      0.1.0
+// @version      0.1.1
 // @description  Removes promoted pins and shopping pins from Pinterest feeds and search, and hides the sign-up prompts shown when logged out.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -105,8 +105,12 @@
     // though in an encrypted ad the real id is inside the string. In the first
     // page's map of pins an ad's cacheable_id (the id the grid uses) differs
     // from its id; organic pins have no cacheable_id there.
+    // Some first pages leave both out of an ad entirely. Most ads have a
+    // call-to-action button ("Learn more", "Shop now"), which organic pins
+    // almost never have.
     function isAd(pin) {
         if (pin.is_promoted === true) return true;
+        if (pin.call_to_action_text) return true;
         if (typeof pin.id === 'string' && !/^\d+$/.test(pin.id)) return true;
         if (pin.cacheable_id !== undefined && String(pin.cacheable_id) !== String(pin.id)) return true;
         for (const key of Object.keys(pin)) {
