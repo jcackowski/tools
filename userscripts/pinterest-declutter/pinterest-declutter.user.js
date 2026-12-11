@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Pinterest Declutter
 // @namespace    github.com/jcackowski/tools
-// @version      0.1.1
+// @version      0.1.2
 // @description  Removes promoted pins and shopping pins from Pinterest feeds and search, and hides the sign-up prompts shown when logged out.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -92,13 +92,17 @@
     // Pinterest sends a pin's ad fields under random 8-character names (e.g.
     // "qs5gcyzw" for is_promoted) and renames them after parsing. On organic
     // pins those fields are all false or "0"; on ads at least one is true or
-    // holds an object (the advertiser, ad data and so on).
+    // holds an object (the advertiser, ad data and so on). Only names with a
+    // digit are checked for those values, since real 8-letter keys such as
+    // "metadata" can hold objects.
     const OBFUSCATED_KEY = /^(?=[a-z\d]*\d)[a-z\d]{8}$/;
 
     // Pinterest can instead encrypt those fields into one string per pin
-    // (under another random name), which it decodes after parsing. An organic
-    // pin's string holds a few false flags and is about 300 characters; an
-    // ad's holds the advertiser and ad data and is over 3,000.
+    // (under another random name, which may be all letters, e.g. "wymbuwez"),
+    // which it decodes after parsing. An organic pin's string holds a few
+    // false flags and is about 300 characters; an ad's holds the advertiser
+    // and ad data and is over 3,000.
+    const PACK_KEY = /^[a-z\d]{8}$/;
     const AD_PACK_MIN_LENGTH = 1000;
 
     // Ads also have long mixed-case ids where organic pins have numeric ones,
@@ -114,10 +118,10 @@
         if (typeof pin.id === 'string' && !/^\d+$/.test(pin.id)) return true;
         if (pin.cacheable_id !== undefined && String(pin.cacheable_id) !== String(pin.id)) return true;
         for (const key of Object.keys(pin)) {
-            if (!OBFUSCATED_KEY.test(key)) continue;
             const value = pin[key];
+            if (typeof value === 'string' && value.length >= AD_PACK_MIN_LENGTH && PACK_KEY.test(key)) return true;
+            if (!OBFUSCATED_KEY.test(key)) continue;
             if (value === true || (value && typeof value === 'object')) return true;
-            if (typeof value === 'string' && value.length >= AD_PACK_MIN_LENGTH) return true;
         }
         return false;
     }
