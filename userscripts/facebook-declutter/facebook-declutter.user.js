@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Facebook Declutter
 // @namespace    github.com/jcackowski/tools
-// @version      0.5.0
-// @description  Collapses sponsored posts and posts from Pages you don't follow in the Facebook feed to a thin bar you can click to show the post.
+// @version      0.6.0
+// @description  Collapses sponsored posts, Reels carousels and posts from Pages you don't follow in the Facebook feed to a thin bar you can click to show the post.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
 // @supportURL   https://github.com/jcackowski/tools/issues
@@ -31,6 +31,8 @@
  * - Posts from Pages and people you don't follow have a "Follow" button next
  *   to the author's name, inside the post's <h4>. Ads, friends and Pages you
  *   follow don't.
+ * - The Reels carousel is a feed post with no author <h4> and several links
+ *   to /reel/ pages. A friend's shared reel has an <h4> and one such link.
  * - Feed posts are the elements with aria-posinset. Any change inside one
  *   queues it for a check, so labels that render after the post still count,
  *   and a post element Facebook reuses for different content is re-checked.
@@ -68,6 +70,8 @@
     const settings = settingsLib.create({
         hideAds: { label: 'Hide ads', default: true },
         showAdBars: { label: 'Show bars for hidden ads', default: true },
+        hideReels: { label: 'Hide Reels carousels', default: true },
+        showReelsBars: { label: 'Show bars for hidden Reels carousels', default: true },
         hideUnfollowed: { label: "Hide posts from Pages you don't follow", default: true },
         showUnfollowedBars: { label: 'Show bars for hidden unfollowed posts', default: true },
     }, { onChange: (key) => (key.endsWith('Bars') ? applyBars() : recheckAll()) });
@@ -77,9 +81,11 @@
     const POST = '[aria-posinset]';
     const ATTR = 'data-fbdc';
     const MAX_CHAIN = 40;
+    const MIN_CAROUSEL_REELS = 2;
     const LOG_DELAY_MS = 3000;
     const KINDS = {
         ad: { setting: 'hideAds', barSetting: 'showAdBars', name: 'Ad' },
+        reels: { setting: 'hideReels', barSetting: 'showReelsBars', name: 'Reels' },
         unfollowed: { setting: 'hideUnfollowed', barSetting: 'showUnfollowedBars', name: 'Not followed' },
     };
 
@@ -149,7 +155,15 @@
         return false;
     }
 
-    const kindOf = (post) => (hasAdLabel(post) ? 'ad' : hasFollowButton(post) ? 'unfollowed' : null);
+    const isReelsCarousel = (post) =>
+        !post.querySelector('h4') && post.querySelectorAll('a[href*="/reel/"]').length >= MIN_CAROUSEL_REELS;
+
+    function kindOf(post) {
+        if (hasAdLabel(post)) return 'ad';
+        if (isReelsCarousel(post)) return 'reels';
+        if (hasFollowButton(post)) return 'unfollowed';
+        return null;
+    }
 
     function barLabel(kind, name, collapsed) {
         const who = name ? ` — ${name}` : '';
