@@ -1,6 +1,6 @@
 # Facebook Declutter
 
-Collapses sponsored posts, and posts from Pages and people you don't follow, in the Facebook feed to a thin bar such as "Ad — Advertiser (click to show)" or "Not followed — Page (click to show)". Click the bar to show the post, and click it again to collapse it.
+Collapses sponsored posts, the Reels carousel, and posts from Pages and people you don't follow, in the Facebook feed to a thin bar such as "Ad — Advertiser (click to show)", "Reels (click to show)" or "Not followed — Page (click to show)". Click the bar to show the post, and click it again to collapse it.
 
 ## Install
 
@@ -14,6 +14,8 @@ Turn each category on or off from the script manager's toolbar menu on a Faceboo
 |---|---|
 | Hide ads | Collapses posts labelled "Ad" or "Sponsored". On by default. |
 | Show bars for hidden ads | Shows the "click to show" bar in place of each hidden ad. Turn it off to remove hidden ads from view entirely. On by default. |
+| Hide Reels carousels | Collapses the "Reels" carousel of short videos in the feed. A friend's shared reel is left alone. On by default. |
+| Show bars for hidden Reels carousels | The same, for hidden Reels carousels. On by default. |
 | Hide posts from Pages you don't follow | Collapses posts with a **Follow** button next to the author's name. On by default. |
 | Show bars for hidden unfollowed posts | The same, for hidden posts from Pages you don't follow. On by default. |
 
@@ -28,11 +30,12 @@ The `CONFIG` object at the top of the script holds the rest:
 ## How it detects posts
 
 - **Ads:** Facebook draws the "Ad" / "Sponsored" byline as an SVG `<use>` that points through a chain of about a dozen more `<use>` references to a `<text>` element in a hidden SVG store. Organic posts' bylines resolve the same way to their timestamp. The script follows each chain in a post's links to its text and collapses the post when that text is an ad label. It doesn't depend on Facebook's class names or SVG ids.
+- **Reels carousel:** a feed post with no author heading (`<h4>`) and at least two links to `/reel/` pages. A friend's shared reel has a heading and a single link, so it doesn't match.
 - **Not followed:** suggested posts from Pages and people you don't follow have a **Follow** button inside the post's heading, next to the name. Ads, friends' posts and Pages you follow don't.
 
 ## Notes
 
-- Only the main feed is covered. Right-column sponsored boxes, Marketplace and Reels are not.
+- Only the main feed is covered. Right-column sponsored boxes, Marketplace and the Reels page are not.
 - Posts suggested from groups you haven't joined are only collapsed if they show a **Follow** button.
 - Most ads also have an outbound `l.facebook.com/l.php` link. If console lines from `logUnlabelledOutboundPosts` start appearing for posts that are ads, Facebook has changed how it draws the label.
 - Posts are collapsed with an attribute and CSS rather than removed, so Facebook's feed keeps scrolling normally.
