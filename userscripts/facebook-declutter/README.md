@@ -30,7 +30,7 @@ The `CONFIG` object at the top of the script holds the rest:
 ## How it detects posts
 
 - **Ads:** Facebook draws the "Ad" / "Sponsored" byline as an SVG `<use>` that points through a chain of about a dozen more `<use>` references to a `<text>` element in a hidden SVG store. Organic posts' bylines resolve the same way to their timestamp. The script follows each chain in a post's links to its text and collapses the post when that text is an ad label. It doesn't depend on Facebook's class names or SVG ids.
-- **Reels carousel:** a feed post with no author heading (`<h4>`) and at least two links to `/reel/` pages. A friend's shared reel has a heading and a single link, so it doesn't match.
+- **Reels carousel:** a feed post with a `role="grid"` holding at least two links to `/reel/` pages. A friend's shared reel, and a video post opened in the comments dialog, have `/reel/` links but no grid, so they don't match.
 - **Not followed:** suggested posts from Pages and people you don't follow have a **Follow** button inside the post's heading, next to the name. Ads, friends' posts and Pages you follow don't.
 
 ## Notes
