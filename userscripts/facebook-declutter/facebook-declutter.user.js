@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Facebook Declutter
 // @namespace    github.com/jcackowski/tools
-// @version      0.6.0
+// @version      0.6.1
 // @description  Collapses sponsored posts, Reels carousels and posts from Pages you don't follow in the Facebook feed to a thin bar you can click to show the post.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -31,8 +31,10 @@
  * - Posts from Pages and people you don't follow have a "Follow" button next
  *   to the author's name, inside the post's <h4>. Ads, friends and Pages you
  *   follow don't.
- * - The Reels carousel is a feed post with no author <h4> and several links
- *   to /reel/ pages. A friend's shared reel has an <h4> and one such link.
+ * - The Reels carousel is a feed post with a role="grid" holding several
+ *   links to /reel/ pages. A friend's shared reel, and a video post opened
+ *   in the comments dialog (whose comments link back to the reel), have
+ *   /reel/ links but no grid.
  * - Feed posts are the elements with aria-posinset. Any change inside one
  *   queues it for a check, so labels that render after the post still count,
  *   and a post element Facebook reuses for different content is re-checked.
@@ -156,7 +158,7 @@
     }
 
     const isReelsCarousel = (post) =>
-        !post.querySelector('h4') && post.querySelectorAll('a[href*="/reel/"]').length >= MIN_CAROUSEL_REELS;
+        post.querySelectorAll('[role="grid"] a[href*="/reel/"]').length >= MIN_CAROUSEL_REELS;
 
     function kindOf(post) {
         if (hasAdLabel(post)) return 'ad';
