@@ -1,6 +1,6 @@
 # Facebook Declutter
 
-Collapses sponsored posts, the Reels carousel, and posts from Pages and people you don't follow, in the Facebook feed to a thin bar such as "Ad — Advertiser (click to show)", "Reels (click to show)" or "Not followed — Page (click to show)". Click the bar to show the post, and click it again to collapse it.
+Collapses sponsored posts, the Reels carousel, and posts from Pages and people you don't follow, in the Facebook feed to a thin bar such as "Ad — Advertiser (click to show)", "Reels (click to show)" or "Not followed — Page (click to show)". Click the bar to show the post, and click it again to collapse it. It can also hide the Stories band above the feed.
 
 ## Install
 
@@ -18,6 +18,7 @@ Turn each category on or off from the script manager's toolbar menu on a Faceboo
 | Show bars for hidden Reels carousels | The same, for hidden Reels carousels. On by default. |
 | Hide posts from Pages you don't follow | Collapses posts with a **Follow** button next to the author's name. On by default. |
 | Show bars for hidden unfollowed posts | The same, for hidden posts from Pages you don't follow. On by default. |
+| Hide Stories | Hides the Stories band above the feed outright, with no bar. On by default. |
 
 The `CONFIG` object at the top of the script holds the rest:
 
@@ -31,6 +32,7 @@ The `CONFIG` object at the top of the script holds the rest:
 
 - **Ads:** Facebook draws the "Ad" / "Sponsored" byline as an SVG `<use>` that points through a chain of about a dozen more `<use>` references to a `<text>` element in a hidden SVG store. Organic posts' bylines resolve the same way to their timestamp. The script follows each chain in a post's links to its text and collapses the post when that text is an ad label. It doesn't depend on Facebook's class names or SVG ids.
 - **Reels carousel:** a feed post with a `role="grid"` holding at least two links to `/reel/` pages. A friend's shared reel, and a video post opened in the comments dialog, have `/reel/` links but no grid, so they don't match.
+- **Stories:** the band above the feed is a `role="region"` whose `role="grid"` holds links to `/stories/` pages. It isn't a feed post, so a CSS rule hides it while the setting is on.
 - **Not followed:** suggested posts from Pages and people you don't follow have a **Follow** button inside the post's heading, next to the name. Ads, friends' posts and Pages you follow don't.
 
 ## Notes
