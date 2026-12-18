@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Facebook Declutter
 // @namespace    github.com/jcackowski/tools
-// @version      0.6.1
-// @description  Collapses sponsored posts, Reels carousels and posts from Pages you don't follow in the Facebook feed to a thin bar you can click to show the post.
+// @version      0.7.0
+// @description  Collapses sponsored posts, Reels carousels and posts from Pages you don't follow in the Facebook feed to a thin bar you can click to show the post, and can hide the Stories band.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
 // @supportURL   https://github.com/jcackowski/tools/issues
@@ -43,6 +43,9 @@
  * - Posts are collapsed with an attribute and one stylesheet, without adding
  *   or removing nodes in Facebook's own tree. The bar is a ::before on the
  *   post; clicking it shows or collapses the post again.
+ * - The Stories band above the feed is a role="region" whose role="grid"
+ *   holds links to /stories/ pages. It isn't a feed post, so it is hidden
+ *   outright by a CSS rule that an attribute on <html> switches on.
  * - Each category is a setting in the script manager's menu
  *   (_shared/settings.js). Turning one off or on re-checks the loaded posts.
  *   A bar setting per category hides that category's bars too, through an
@@ -76,7 +79,8 @@
         showReelsBars: { label: 'Show bars for hidden Reels carousels', default: true },
         hideUnfollowed: { label: "Hide posts from Pages you don't follow", default: true },
         showUnfollowedBars: { label: 'Show bars for hidden unfollowed posts', default: true },
-    }, { onChange: (key) => (key.endsWith('Bars') ? applyBars() : recheckAll()) });
+        hideStories: { label: 'Hide Stories', default: true },
+    }, { onChange: (key) => (key in ROOT_SETTINGS || key.endsWith('Bars') ? applyRootAttrs() : recheckAll()) });
 
     const AD_LABELS = new Set(CONFIG.adLabels.map((l) => l.toLowerCase()));
     const FOLLOW_LABELS = new Set(CONFIG.followLabels.map((l) => l.toLowerCase()));
@@ -89,6 +93,11 @@
         ad: { setting: 'hideAds', barSetting: 'showAdBars', name: 'Ad' },
         reels: { setting: 'hideReels', barSetting: 'showReelsBars', name: 'Reels' },
         unfollowed: { setting: 'hideUnfollowed', barSetting: 'showUnfollowedBars', name: 'Not followed' },
+    };
+    // Sections that aren't feed posts, hidden outright with no bar: setting
+    // key to the selector that a :root attribute hides.
+    const ROOT_SETTINGS = {
+        hideStories: '[role="region"]:has([role="grid"] a[href*="/stories/"])',
     };
 
     const style = document.createElement('style');
@@ -108,18 +117,24 @@
         [${ATTR}="shown"]::before { margin-bottom: 4px; }
         ${Object.keys(KINDS).map((kind) =>
             `:root[${ATTR}-nobars-${kind}] [${ATTR}="collapsed"][${ATTR}-kind="${kind}"]::before { display: none; }`).join('\n')}
+        ${Object.entries(ROOT_SETTINGS).map(([key, selector]) =>
+            `:root[${ATTR}-${key}] ${selector} { display: none !important; }`).join('\n')}
     `;
     document.documentElement.appendChild(style);
 
     // With a kind's bars off, its collapsed posts have no visible content and
     // take no space. Posts already shown keep their bar so they can be
-    // collapsed again.
-    function applyBars() {
+    // collapsed again. Each ROOT_SETTINGS entry that is on hides its section.
+    function applyRootAttrs() {
+        const root = document.documentElement;
         for (const [kind, { barSetting }] of Object.entries(KINDS)) {
-            document.documentElement.toggleAttribute(`${ATTR}-nobars-${kind}`, !settings.get(barSetting));
+            root.toggleAttribute(`${ATTR}-nobars-${kind}`, !settings.get(barSetting));
+        }
+        for (const key of Object.keys(ROOT_SETTINGS)) {
+            root.toggleAttribute(`${ATTR}-${key}`, settings.get(key));
         }
     }
-    applyBars();
+    applyRootAttrs();
 
     const useHref = (el) => el.getAttribute('href') || el.getAttribute('xlink:href');
 
