@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Facebook Declutter
 // @namespace    github.com/jcackowski/tools
-// @version      0.7.0
-// @description  Collapses sponsored posts, Reels carousels and posts from Pages you don't follow in the Facebook feed to a thin bar you can click to show the post, and can hide the Stories band.
+// @version      0.8.0
+// @description  Collapses sponsored posts, Reels carousels and posts from Pages you don't follow in the Facebook feed to a thin bar you can click to show the post, and can hide the Stories band and the People you may know carousel.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
 // @supportURL   https://github.com/jcackowski/tools/issues
@@ -46,6 +46,8 @@
  * - The Stories band above the feed is a role="region" whose role="grid"
  *   holds links to /stories/ pages. It isn't a feed post, so it is hidden
  *   outright by a CSS rule that an attribute on <html> switches on.
+ * - The "People you may know" carousel is a feed post with links to
+ *   /friends/suggestions/. It is hidden outright the same way, with no bar.
  * - Each category is a setting in the script manager's menu
  *   (_shared/settings.js). Turning one off or on re-checks the loaded posts.
  *   A bar setting per category hides that category's bars too, through an
@@ -80,6 +82,7 @@
         hideUnfollowed: { label: "Hide posts from Pages you don't follow", default: true },
         showUnfollowedBars: { label: 'Show bars for hidden unfollowed posts', default: true },
         hideStories: { label: 'Hide Stories', default: true },
+        hidePeopleYouMayKnow: { label: 'Hide People you may know', default: true },
     }, { onChange: (key) => (key in ROOT_SETTINGS || key.endsWith('Bars') ? applyRootAttrs() : recheckAll()) });
 
     const AD_LABELS = new Set(CONFIG.adLabels.map((l) => l.toLowerCase()));
@@ -94,10 +97,12 @@
         reels: { setting: 'hideReels', barSetting: 'showReelsBars', name: 'Reels' },
         unfollowed: { setting: 'hideUnfollowed', barSetting: 'showUnfollowedBars', name: 'Not followed' },
     };
-    // Sections that aren't feed posts, hidden outright with no bar: setting
-    // key to the selector that a :root attribute hides.
+    // Sections hidden outright with no bar: setting key to the selector that
+    // a :root attribute hides. A feed post's children are hidden rather than
+    // the post, as for collapsed posts.
     const ROOT_SETTINGS = {
         hideStories: '[role="region"]:has([role="grid"] a[href*="/stories/"])',
+        hidePeopleYouMayKnow: `${POST}:has(a[href*="/friends/suggestions/"]) > *`,
     };
 
     const style = document.createElement('style');
