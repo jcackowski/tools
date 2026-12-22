@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Declutter
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.1
+// @version      0.3.2
 // @description  Hides unused sidebar sections, banners and shelves on YouTube, expands the subscriptions list, and opens Shorts in the normal player.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -25,8 +25,10 @@
  * - Everything hidden is hidden with one stylesheet added before the page
  *   renders, so nothing flashes or jumps. Its rules are rebuilt whenever a
  *   setting changes.
- * - Sidebar sections have no titles in the page, so each one is picked by a
- *   link it contains rather than by its position.
+ * - The sidebar is one section: Home, Shorts, then collapsible groups for You,
+ *   Subscriptions and More. Entries and groups are picked by a link they
+ *   contain rather than by their position. Shorts has no link, so it's picked
+ *   by its title.
  * - YouTube only renders the rest of the subscriptions list after "Show more"
  *   is clicked, so the script clicks it once the sidebar appears. The sidebar
  *   stays in place while you browse, so this happens once per page load, and
@@ -106,16 +108,23 @@
         fromHistory = false;
     });
 
-    const section = (href) => `ytd-guide-section-renderer:has(a[href="${href}"])`;
     const hasLink = (hrefs) => `:has(${hrefs.map(href => `a[href="${href}"]`).join(', ')})`;
+    // A collapsible sidebar group, picked by the link in its header.
+    const group = (href) => `ytd-guide-collapsible-section-entry-renderer:has(> #header a[href="${href}"])`;
+    // The More group's header has no link, so it's picked by its entries.
+    const MORE_GROUP = `ytd-guide-collapsible-section-entry-renderer${hasLink(['/premium', '/labs', '/feed/storefront', '/gaming'])}`;
+    const MORE_FROM_YOUTUBE = ':has(a[href="/premium"], a[href="/labs"], a[href^="https://tv.youtube.com/"], ' +
+        'a[href^="https://music.youtube.com/"], a[href^="https://www.youtubekids.com/"])';
 
     function buildCss() {
         const hidden = [
-            on('hideHomeAndShortsSection') && section('/'),
-            on('hideMoreFromYouTubeSection') && `ytd-guide-section-renderer${hasLink(['/premium', '/labs'])}`,
-            on('hideExploreSection') && section('/feed/storefront'),
-            on('hideReportHistorySection') && section('/reporthistory'),
-            on('trimYouSection') && `${section('/feed/you')} #section-items > *` +
+            on('hideHomeAndShortsSection') && '#items > ytd-guide-entry-renderer:has(> a[href="/"], > a[title="Shorts"])',
+            on('hideMoreFromYouTubeSection') && `${MORE_GROUP} #section-items > ${MORE_FROM_YOUTUBE}`,
+            on('hideExploreSection') && `${MORE_GROUP} #section-items > :not(${MORE_FROM_YOUTUBE})`,
+            // With both halves hidden, only the group's empty header is left.
+            on('hideMoreFromYouTubeSection') && on('hideExploreSection') && MORE_GROUP,
+            on('hideReportHistorySection') && 'ytd-guide-entry-renderer:has(> a[href="/reporthistory"])',
+            on('trimYouSection') && `${group('/feed/you')} #section-items > *` +
                 (CONFIG.youSectionKeep.length ? `:not(${hasLink(CONFIG.youSectionKeep)})` : ''),
             on('hideSidebarFooter') && 'ytd-guide-renderer #footer',
             on('hideFilterChips') && 'ytd-feed-filter-chip-bar-renderer',
@@ -150,7 +159,7 @@
         }).observe(document, { childList: true });
     }
 
-    const EXPANDER = `${section('/feed/subscriptions')} ytd-guide-collapsible-entry-renderer:not([expanded]) > #expander-item`;
+    const EXPANDER = `${group('/feed/subscriptions')} ytd-guide-collapsible-entry-renderer:not([expanded]) > #expander-item`;
     function expandSubscriptions() {
         const expand = () => {
             const expander = document.querySelector(EXPANDER);

@@ -12,10 +12,10 @@ Turn each feature on or off from the script manager's toolbar menu on a YouTube 
 
 | Menu entry | What it does |
 |---|---|
-| Hide Home and Shorts in the sidebar | Hides the sidebar section with Home and Shorts. |
-| Hide More from YouTube in the sidebar | Hides Premium, YouTube TV, YouTube Music, YouTube Kids and Labs. |
-| Hide Explore in the sidebar | Hides Music, Movies & TV, Live and the rest of Explore. |
-| Hide Report history in the sidebar | Hides the section with Report history. |
+| Hide Home and Shorts in the sidebar | Hides Home and Shorts. |
+| Hide More from YouTube in the sidebar | Hides Premium, YouTube TV, YouTube Music, YouTube Kids and Labs in the **More** group. |
+| Hide Explore in the sidebar | Hides Movies & TV, Music, Live, Gaming and everything else in the **More** group. With this and the setting above on, the whole group is hidden. |
+| Hide Report history in the sidebar | Hides the Report history link. |
 | Trim the You section to History | Hides everything in the **You** section, including **Show more**, except the links in `youSectionKeep`. |
 | Expand the subscriptions list | Opens the full subscriptions list in the sidebar. **Show less** still collapses it. |
 | Hide the sidebar footer | Hides the footer links under the sidebar. |
@@ -30,7 +30,7 @@ The `CONFIG` object at the top of the script holds `youSectionKeep`, the links k
 
 ## Notes
 
-- Sidebar sections are matched by a link inside them, not by their position, so they stay hidden if YouTube reorders the sidebar.
+- Sidebar entries and groups are matched by their links, not by their position, so they stay hidden if YouTube reorders the sidebar. Shorts has no link, so it is matched by its title.
 - **Show more** under Subscriptions is clicked once when the sidebar first appears, and again when the setting is turned on. If you collapse the list, it stays collapsed until the next full page load. Turning the setting off doesn't collapse it.
 - The Create button is matched by its `Create` label, so it only hides when YouTube is set to English.
 - Shorts are switched to the watch page without reloading. A Short opened directly shows the Shorts player for a moment first. Going Back onto a Shorts page leaves it in the Shorts player.
