@@ -7,4 +7,4 @@ Small productivity tools I build for my own use.
 
 Each folder's README lists what's in it and how to install it.
 
-Licensed under MIT.
+Licensed under [MIT](LICENSE).
