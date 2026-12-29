@@ -23,6 +23,7 @@ Turn each feature on or off from the script manager's toolbar menu on a YouTube 
 - Channels are in YouTube's own order, each with its avatar. A blue dot marks channels with new videos, and **Live** marks channels streaming now.
 - The custom sidebar also appears in the panel the menu button opens on the watch page.
 - It's built from the data behind YouTube's own sidebar, so there's nothing to sign in to. New-video dots and Live labels are as fresh as YouTube's own, which can mean the last full page load.
+- The last list is kept in the script manager's storage and shown straight away on a fresh page load, while YouTube starts up. Until the live list replaces it, new-video dots can be out of date, **Live** labels are missing and links do a full page load. It's only shown to the account it was saved from.
 - If that data can't be read, for example when signed out, YouTube's sidebar stays.
 - The script has to run in the page's own JavaScript context, so it uses `@inject-into page` (Violentmonkey) and `unsafeWindow`.
 - The Create button is matched by its `Create` label, so it only hides when YouTube is set to English.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Declutter
 // @namespace    github.com/jcackowski/tools
-// @version      0.4.0
+// @version      0.5.0
 // @description  Replaces the YouTube sidebar with You, History and your subscriptions, and hides topic chips, channel banners, the Create button and Playables.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -33,10 +33,15 @@
  *   the page, or in the slide-out panel on the watch page. Reading that data
  *   needs the page's own view of the element, hence @inject-into page and
  *   unsafeWindow.
+ * - YouTube takes a few seconds to create its sidebar on a fresh page load, so
+ *   the last list is kept in the script manager's storage and drawn at once in
+ *   the same place, then handed over to the live one. This only happens where
+ *   YouTube would show its sidebar beside the page, and only for the account
+ *   the list was saved from.
  * - YouTube's sections are only hidden once the custom sidebar is in place. If
  *   the data can't be read, YouTube's sidebar stays.
  * - Links open through YouTube's own in-page navigation, so the page doesn't
- *   reload.
+ *   reload. Until YouTube is ready they work as ordinary links.
  * - Each feature is a setting in the script manager's menu
  *   (_shared/settings.js) and applies without a reload.
  */
@@ -102,6 +107,21 @@ html[dark] #jc-sidebar {
 #jc-sidebar .jc-new { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--jc-new); }
 #jc-sidebar .jc-live { flex: none; padding: 0 5px; border-radius: 4px; background: #c00; color: #fff; font-size: 12px; font-weight: 500; line-height: 18px; }
 #jc-sidebar .jc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#jc-sidebar-early {
+    position: fixed;
+    z-index: 2000;
+    top: 56px;
+    bottom: 0;
+    left: 0;
+    width: 240px;
+    overflow: hidden auto;
+    scrollbar-width: none;
+    background: #fff;
+}
+html[dark] #jc-sidebar-early { background: #0f0f0f; }
+@media (max-width: 1311px) {
+    #jc-sidebar-early { display: none; }
+}
 @media (forced-colors: active) {
     #jc-sidebar a[aria-current] { outline: 1px solid; outline-offset: -1px; }
     #jc-sidebar .jc-new { background: Highlight; forced-color-adjust: none; }
@@ -153,6 +173,22 @@ html[dark] #jc-sidebar {
     const nameOf = (entry) => entry.formattedTitle?.simpleText ||
         entry.formattedTitle?.runs?.map((run) => run.text).join('') || '';
 
+    // YouTube's navigation target for each link, by URL. Empty until the live
+    // list has been read.
+    const endpoints = new Map();
+
+    function toLink(entry) {
+        const url = urlOf(entry);
+        endpoints.set(url, entry.navigationEndpoint);
+        return {
+            url,
+            name: nameOf(entry),
+            image: entry.thumbnail?.thumbnails?.[0]?.url || '',
+            live: Boolean(entry.badges?.liveBroadcasting),
+            fresh: entry.presentationStyle === 'GUIDE_ENTRY_PRESENTATION_STYLE_NEW_CONTENT',
+        };
+    }
+
     // The You, History and Subscriptions links and the channels, or null while
     // YouTube's sidebar isn't loaded, or when signed out.
     function readGuide(guide) {
@@ -174,10 +210,10 @@ html[dark] #jc-sidebar {
             .filter((entry) => entry.navigationEndpoint?.browseEndpoint?.browseId?.startsWith('UC') && urlOf(entry));
         const history = entriesOf(you).find((entry) => urlOf(entry) === '/feed/history');
         return {
-            you: you.headerEntry.guideEntryRenderer,
-            history,
-            subscriptions: subscriptions.headerEntry.guideEntryRenderer,
-            channels,
+            you: toLink(you.headerEntry.guideEntryRenderer),
+            history: history ? toLink(history) : null,
+            subscriptions: toLink(subscriptions.headerEntry.guideEntryRenderer),
+            channels: channels.map(toLink),
         };
     }
 
@@ -200,39 +236,38 @@ html[dark] #jc-sidebar {
         return svg;
     }
 
-    function avatar(entry) {
+    function avatar(channel) {
         const img = element('img');
         img.alt = '';
         img.loading = 'lazy';
-        const url = entry.thumbnail?.thumbnails?.[0]?.url;
-        if (url) img.src = url;
+        if (channel.image) img.src = channel.image;
         return img;
     }
 
-    function link(entry, picture) {
+    function link({ url, name }, picture) {
         const a = element('a');
-        const name = nameOf(entry);
-        a.href = urlOf(entry);
+        a.href = url;
         a.title = name;
         a.append(picture, element('span', 'jc-name', name));
         a.addEventListener('click', (event) => {
             const app = document.querySelector('ytd-app');
-            if (!app || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            const endpoint = endpoints.get(url);
+            if (!app || !endpoint || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
             app.dispatchEvent(new page.CustomEvent('yt-navigate', {
                 bubbles: true,
                 composed: true,
-                detail: { endpoint: entry.navigationEndpoint },
+                detail: { endpoint },
             }));
         });
         return a;
     }
 
-    function channelLink(entry) {
-        const a = link(entry, avatar(entry));
-        if (entry.badges?.liveBroadcasting) {
+    function channelLink(channel) {
+        const a = link(channel, avatar(channel));
+        if (channel.live) {
             a.append(element('span', 'jc-live', 'Live'));
-        } else if (entry.presentationStyle === 'GUIDE_ENTRY_PRESENTATION_STYLE_NEW_CONTENT') {
+        } else if (channel.fresh) {
             a.append(element('span', 'jc-sr', 'New videos'), element('span', 'jc-new'));
         }
         return a;
@@ -274,9 +309,73 @@ html[dark] #jc-sidebar {
         }
     }
 
+    // --- Early sidebar, from the last saved list ---
+
+    const SAVED_LIST = 'sidebar:list';
+    const SAVED_OPEN = 'sidebar:open';
+    // Pages where YouTube shows its sidebar beside the content. In windows
+    // narrower than this it shows a strip of icons instead.
+    const SIDEBAR_PAGES = /^\/(?:$|@|(?:feed|channel|c|user|results|playlist|shorts)(?:\/|$))/;
+    const wideWindow = window.matchMedia('(min-width: 1312px)');
+    const besideContent = () => window.top === window && wideWindow.matches && SIDEBAR_PAGES.test(location.pathname);
+
+    const account = () => (page.ytcfg?.get?.('LOGGED_IN') && page.ytcfg.get('DATASYNC_ID')) || '';
+
+    // Live labels go out of date fastest, so they aren't kept.
+    let saved = '';
+    function saveList(data) {
+        const list = { ...data, channels: data.channels.map((channel) => ({ ...channel, live: false })) };
+        const next = JSON.stringify({ account: account(), list });
+        if (!account() || next === (saved || GM_getValue(SAVED_LIST, ''))) return;
+        GM_setValue(SAVED_LIST, next);
+        saved = next;
+    }
+
+    // Remembers whether the sidebar was left open or collapsed.
+    const sidebarState = new MutationObserver(saveOpenState);
+    function saveOpenState() {
+        const app = document.querySelector('ytd-app');
+        if (!app || !besideContent()) return;
+        const open = app.hasAttribute('guide-persistent-and-visible');
+        if (!open && !app.hasAttribute('mini-guide-visible')) return;
+        if (open !== GM_getValue(SAVED_OPEN, true)) GM_setValue(SAVED_OPEN, open);
+        if (!open) removeEarlySidebar();
+    }
+    let watchedApp = null;
+    function watchOpenState() {
+        const app = document.querySelector('ytd-app');
+        if (!app || app === watchedApp) return;
+        watchedApp = app;
+        sidebarState.disconnect();
+        sidebarState.observe(app, { attributeFilter: ['guide-persistent-and-visible', 'mini-guide-visible'] });
+    }
+
+    const removeEarlySidebar = () => document.getElementById('jc-sidebar-early')?.remove();
+    let earlyTried = false;
+    function showEarlySidebar() {
+        // The page says who's signed in before its body starts.
+        if (earlyTried || !document.body) return;
+        earlyTried = true;
+        if (!besideContent() || !GM_getValue(SAVED_OPEN, true)) return;
+        let stored;
+        try {
+            stored = JSON.parse(GM_getValue(SAVED_LIST, ''));
+        } catch {
+            return;
+        }
+        if (!stored?.list || !stored.account || stored.account !== account()) return;
+        const holder = element('div');
+        holder.id = 'jc-sidebar-early';
+        const nav = buildSidebar(stored.list);
+        markCurrent(nav);
+        holder.append(nav);
+        document.body.append(holder);
+        shown = JSON.stringify(stored.list);
+    }
+
+    // --- Showing the sidebar ---
+
     // What the sidebar shows, to rebuild it only when that changes.
-    const signature = (data) => JSON.stringify([data.you, data.history, ...data.channels].map((entry) => entry &&
-        [urlOf(entry), nameOf(entry), entry.presentationStyle, entry.badges?.liveBroadcasting]));
     let shown = '';
 
     // Returns true when there's nothing left to wait for.
@@ -285,19 +384,39 @@ html[dark] #jc-sidebar {
         let nav = document.getElementById('jc-sidebar');
         if (!on('customSidebar')) {
             nav?.remove();
+            removeEarlySidebar();
             guide?.removeAttribute('jc-sidebar');
             return true;
         }
+        watchOpenState();
         const data = readGuide(guide);
-        if (!data) return false;
-        const next = signature(data);
+        if (!data) {
+            // Data without the usual groups means YouTube's own sidebar stays.
+            if (guide?.data) removeEarlySidebar();
+            else showEarlySidebar();
+            return false;
+        }
+        const next = JSON.stringify(data);
         if (!nav || !guide.contains(nav) || next !== shown) {
-            nav?.remove();
-            nav = buildSidebar(data);
+            // Carry the scroll position and focus over to the new list.
+            const scroller = nav?.parentElement === guide ? null : nav?.parentElement;
+            const scrollTop = scroller?.scrollTop;
+            const focused = nav?.contains(document.activeElement) && document.activeElement.getAttribute('href');
+            if (!nav || next !== shown) {
+                nav?.remove();
+                nav = buildSidebar(data);
+            }
             guide.prepend(nav);
             guide.setAttribute('jc-sidebar', '');
+            removeEarlySidebar();
+            if (scrollTop) guide.parentElement.scrollTop = scrollTop;
+            if (focused) {
+                [...nav.querySelectorAll('a')].find((a) => a.getAttribute('href') === focused)?.focus({ preventScroll: true });
+            }
             shown = next;
         }
+        saveList(data);
+        saveOpenState();
         markCurrent(nav);
         return true;
     }
@@ -315,5 +434,8 @@ html[dark] #jc-sidebar {
         }
     }
     updateSidebar();
-    document.addEventListener('yt-navigate-finish', updateSidebar);
+    document.addEventListener('yt-navigate-finish', () => {
+        if (!besideContent()) removeEarlySidebar();
+        updateSidebar();
+    });
 })();
