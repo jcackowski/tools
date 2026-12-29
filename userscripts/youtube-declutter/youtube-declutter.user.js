@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YouTube Declutter
 // @namespace    github.com/jcackowski/tools
-// @version      0.3.2
-// @description  Hides unused sidebar sections, banners and shelves on YouTube, expands the subscriptions list, and opens Shorts in the normal player.
+// @version      0.4.0
+// @description  Replaces the YouTube sidebar with You, History and your subscriptions, and hides topic chips, channel banners, the Create button and Playables.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
 // @supportURL   https://github.com/jcackowski/tools/issues
@@ -14,8 +14,10 @@
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand
 // @grant        GM_addValueChangeListener
+// @grant        unsafeWindow
 // @require      https://raw.githubusercontent.com/jcackowski/tools/settings-v1.0.0/userscripts/_shared/settings.js#sha256=6c05627aec6c4d1547713eec68cbd9ef093b7311a3c2a89abc5bc8a1a2e53ecd
 // @run-at       document-start
+// @inject-into  page
 // @downloadURL  https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/youtube-declutter/youtube-declutter.user.js
 // @updateURL    https://raw.githubusercontent.com/jcackowski/tools/main/userscripts/youtube-declutter/youtube-declutter.user.js
 // ==/UserScript==
@@ -25,18 +27,16 @@
  * - Everything hidden is hidden with one stylesheet added before the page
  *   renders, so nothing flashes or jumps. Its rules are rebuilt whenever a
  *   setting changes.
- * - The sidebar is one section: Home, Shorts, then collapsible groups for You,
- *   Subscriptions and More. Entries and groups are picked by a link they
- *   contain rather than by their position. Shorts has no link, so it's picked
- *   by its title.
- * - YouTube only renders the rest of the subscriptions list after "Show more"
- *   is clicked, so the script clicks it once the sidebar appears. The sidebar
- *   stays in place while you browse, so this happens once per page load, and
- *   again if the setting is turned on.
- * - Shorts are sent to /watch?v=<id> through YouTube's own in-page
- *   navigation, both when a Shorts link is followed and when a Shorts page is
- *   opened directly. A full page load of /watch?v=<id> can't be used: when
- *   signed in, YouTube redirects it back to /shorts/<id>.
+ * - The custom sidebar is built from the data YouTube's own sidebar element
+ *   holds (ytd-guide-renderer.data), which has every subscription. It sits
+ *   inside that element, so it shows wherever YouTube shows its sidebar: beside
+ *   the page, or in the slide-out panel on the watch page. Reading that data
+ *   needs the page's own view of the element, hence @inject-into page and
+ *   unsafeWindow.
+ * - YouTube's sections are only hidden once the custom sidebar is in place. If
+ *   the data can't be read, YouTube's sidebar stays.
+ * - Links open through YouTube's own in-page navigation, so the page doesn't
+ *   reload.
  * - Each feature is a setting in the script manager's menu
  *   (_shared/settings.js) and applies without a reload.
  */
@@ -47,99 +47,81 @@
     // From _shared/settings.js (@require). Taken now, before another script
     // on the page can replace the global.
     const settingsLib = globalThis.jcSettings;
-
-    const CONFIG = {
-        // Links kept in the "You" sidebar section when "Trim the You section"
-        // is on; every other entry, including "Show more", is hidden.
-        youSectionKeep: ['/feed/history'],
-    };
+    const page = typeof unsafeWindow === 'undefined' ? window : unsafeWindow;
 
     const settings = settingsLib.create({
-        hideHomeAndShortsSection: { label: 'Hide Home and Shorts in the sidebar', default: true },
-        hideMoreFromYouTubeSection: { label: 'Hide More from YouTube in the sidebar', default: true },
-        hideExploreSection: { label: 'Hide Explore in the sidebar', default: true },
-        hideReportHistorySection: { label: 'Hide Report history in the sidebar', default: true },
-        trimYouSection: { label: 'Trim the You section to History', default: true },
-        expandSubscriptions: { label: 'Expand the subscriptions list', default: true },
-        hideSidebarFooter: { label: 'Hide the sidebar footer', default: true },
+        customSidebar: { label: 'Custom Sidebar', default: true },
         hideFilterChips: { label: 'Hide topic chips above the home feed', default: true },
         hideCreateButton: { label: 'Hide the Create button', default: true },
         hideChannelBanner: { label: 'Hide channel banners', default: true },
         hidePlayablesShelf: { label: 'Hide the Playables shelf', default: true },
-        hideEngagementPanelScrim: { label: 'Stop dimming behind side panels', default: true },
-        redirectShorts: { label: 'Open Shorts in the normal player', default: true },
     }, {
-        onChange: (key, value) => {
+        onChange: (key) => {
             updateStyle();
-            if (key === 'expandSubscriptions' && value) expandSubscriptions();
+            if (key === 'customSidebar') updateSidebar();
         },
     });
     const on = settings.get;
 
-    const SHORTS_ID = /^\/shorts\/([A-Za-z0-9_-]{11})(?:[/?#]|$)/;
-    const watchEndpoint = (videoId) => ({
-        commandMetadata: { webCommandMetadata: { url: `/watch?v=${videoId}`, webPageType: 'WEB_PAGE_TYPE_WATCH', rootVe: 3832 } },
-        watchEndpoint: { videoId },
-    });
-
-    // Links to a Short: swap the target for the watch page before YouTube
-    // acts on it.
-    document.addEventListener('yt-navigate', (event) => {
-        if (!on('redirectShorts')) return;
-        const endpoint = event.detail?.endpoint;
-        const videoId = endpoint?.reelWatchEndpoint?.videoId ||
-            endpoint?.commandMetadata?.webCommandMetadata?.url?.match(SHORTS_ID)?.[1];
-        if (videoId) event.detail.endpoint = watchEndpoint(videoId);
-    }, true);
-
-    // A Shorts page that was opened directly. Back/forward onto one is left
-    // alone so Back doesn't bounce straight to the watch page again.
-    let fromHistory = false;
-    window.addEventListener('popstate', () => { fromHistory = true; });
-    document.addEventListener('yt-navigate-finish', () => {
-        const videoId = location.pathname.match(SHORTS_ID)?.[1];
-        if (videoId && !fromHistory && on('redirectShorts')) {
-            document.querySelector('ytd-app')?.dispatchEvent(new CustomEvent('yt-navigate', {
-                bubbles: true,
-                composed: true,
-                detail: { endpoint: watchEndpoint(videoId) },
-            }));
-        }
-        fromHistory = false;
-    });
-
-    const hasLink = (hrefs) => `:has(${hrefs.map(href => `a[href="${href}"]`).join(', ')})`;
-    // A collapsible sidebar group, picked by the link in its header.
-    const group = (href) => `ytd-guide-collapsible-section-entry-renderer:has(> #header a[href="${href}"])`;
-    // The More group's header has no link, so it's picked by its entries.
-    const MORE_GROUP = `ytd-guide-collapsible-section-entry-renderer${hasLink(['/premium', '/labs', '/feed/storefront', '/gaming'])}`;
-    const MORE_FROM_YOUTUBE = ':has(a[href="/premium"], a[href="/labs"], a[href^="https://tv.youtube.com/"], ' +
-        'a[href^="https://music.youtube.com/"], a[href^="https://www.youtubekids.com/"])';
+    const SIDEBAR_CSS = `
+ytd-guide-renderer[jc-sidebar] > :is(#sections, #footer) { display: none !important; }
+#jc-sidebar {
+    --jc-text: #0f0f0f;
+    --jc-hover: rgba(0, 0, 0, 0.05);
+    --jc-current: rgba(0, 0, 0, 0.1);
+    --jc-new: #065fd4;
+    padding: 12px;
+    color: var(--jc-text);
+    font: 400 14px/20px Roboto, Arial, sans-serif;
+}
+html[dark] #jc-sidebar {
+    --jc-text: #f1f1f1;
+    --jc-hover: rgba(255, 255, 255, 0.1);
+    --jc-current: rgba(255, 255, 255, 0.2);
+    --jc-new: #3ea6ff;
+}
+#jc-sidebar ul { margin: 0; padding: 0; list-style: none; }
+#jc-sidebar a {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 36px;
+    padding: 0 10px;
+    border-radius: 8px;
+    color: inherit;
+    text-decoration: none;
+}
+#jc-sidebar a:hover { background: var(--jc-hover); }
+#jc-sidebar a[aria-current] { background: var(--jc-current); font-weight: 500; }
+#jc-sidebar a:focus-visible { outline: 2px solid var(--jc-text); outline-offset: -2px; }
+#jc-sidebar :is(svg, img) { flex: none; width: 24px; height: 24px; }
+#jc-sidebar img { border-radius: 50%; background: var(--jc-hover); }
+#jc-sidebar svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+#jc-sidebar .jc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#jc-sidebar .jc-subscriptions { margin-top: 12px; }
+#jc-sidebar .jc-new { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--jc-new); }
+#jc-sidebar .jc-live { flex: none; padding: 0 5px; border-radius: 4px; background: #c00; color: #fff; font-size: 12px; font-weight: 500; line-height: 18px; }
+#jc-sidebar .jc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (forced-colors: active) {
+    #jc-sidebar a[aria-current] { outline: 1px solid; outline-offset: -1px; }
+    #jc-sidebar .jc-new { background: Highlight; forced-color-adjust: none; }
+}`;
 
     function buildCss() {
         const hidden = [
-            on('hideHomeAndShortsSection') && '#items > ytd-guide-entry-renderer:has(> a[href="/"], > a[title="Shorts"])',
-            on('hideMoreFromYouTubeSection') && `${MORE_GROUP} #section-items > ${MORE_FROM_YOUTUBE}`,
-            on('hideExploreSection') && `${MORE_GROUP} #section-items > :not(${MORE_FROM_YOUTUBE})`,
-            // With both halves hidden, only the group's empty header is left.
-            on('hideMoreFromYouTubeSection') && on('hideExploreSection') && MORE_GROUP,
-            on('hideReportHistorySection') && 'ytd-guide-entry-renderer:has(> a[href="/reporthistory"])',
-            on('trimYouSection') && `${group('/feed/you')} #section-items > *` +
-                (CONFIG.youSectionKeep.length ? `:not(${hasLink(CONFIG.youSectionKeep)})` : ''),
-            on('hideSidebarFooter') && 'ytd-guide-renderer #footer',
             on('hideFilterChips') && 'ytd-feed-filter-chip-bar-renderer',
             on('hideCreateButton') && 'button[aria-label="Create"]',
             on('hideChannelBanner') && '#page-header-banner',
             on('hidePlayablesShelf') && 'ytd-rich-section-renderer:has(ytd-mini-game-card-view-model)',
-            on('hideEngagementPanelScrim') && '#engagement-panel-scrim',
         ].filter(Boolean);
-        const extra = [
+        return [
+            hidden.length && `${hidden.join(',\n')} { display: none !important; }`,
             // The frosted backdrop behind the top bar grows to cover the chip
             // bar too. With the chips hidden it would cover the top of the
             // first row.
             on('hideFilterChips') && '#frosted-glass.with-chipbar, #frosted-glass.loading-with-chipbar { height: 56px !important; }',
-        ].filter(Boolean);
-        return [hidden.length && `${hidden.join(',\n')} { display: none !important; }`, ...extra].filter(Boolean).join('\n');
+            on('customSidebar') && SIDEBAR_CSS,
+        ].filter(Boolean).join('\n');
     }
 
     const style = document.createElement('style');
@@ -159,19 +141,179 @@
         }).observe(document, { childList: true });
     }
 
-    const EXPANDER = `${group('/feed/subscriptions')} ytd-guide-collapsible-entry-renderer:not([expanded]) > #expander-item`;
-    function expandSubscriptions() {
-        const expand = () => {
-            const expander = document.querySelector(EXPANDER);
-            if (!expander) return false;
-            expander.click();
-            return true;
+    // --- Custom sidebar ---
+
+    const ICONS = {
+        you: ['M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z', 'M4.5 20c.8-3.4 3.8-5 7.5-5s6.7 1.6 7.5 5'],
+        history: ['M4 12a8 8 0 1 0 2.6-5.9L4 8.5', 'M4 4v4.5h4.5', 'M12 8v4.5l3 1.8'],
+        subscriptions: ['M4 9.5h16v10H4z', 'M6 6.5h12', 'M8 3.5h8', 'M10.5 12v5l4-2.5z'],
+    };
+
+    const urlOf = (entry) => entry?.navigationEndpoint?.commandMetadata?.webCommandMetadata?.url;
+    const nameOf = (entry) => entry.formattedTitle?.simpleText ||
+        entry.formattedTitle?.runs?.map((run) => run.text).join('') || '';
+
+    // The You, History and Subscriptions links and the channels, or null while
+    // YouTube's sidebar isn't loaded, or when signed out.
+    function readGuide(guide) {
+        const groups = (guide?.data?.items || [])
+            .flatMap((item) => item.guideSectionRenderer?.items || [])
+            .map((item) => item.guideCollapsibleSectionEntryRenderer)
+            .filter(Boolean);
+        const groupAt = (url) => groups.find((group) => urlOf(group.headerEntry?.guideEntryRenderer) === url);
+        const you = groupAt('/feed/you');
+        const subscriptions = groupAt('/feed/subscriptions');
+        if (!you || !subscriptions) return null;
+
+        // Channels past the first few are nested in a "Show more" entry.
+        const entriesOf = (group) => (group.sectionItems || []).flatMap((item) => {
+            const more = item.guideCollapsibleEntryRenderer;
+            return (more ? more.expandableItems || [] : [item]).map((entry) => entry.guideEntryRenderer);
+        }).filter(Boolean);
+        const channels = entriesOf(subscriptions)
+            .filter((entry) => entry.navigationEndpoint?.browseEndpoint?.browseId?.startsWith('UC') && urlOf(entry));
+        const history = entriesOf(you).find((entry) => urlOf(entry) === '/feed/history');
+        return {
+            you: you.headerEntry.guideEntryRenderer,
+            history,
+            subscriptions: subscriptions.headerEntry.guideEntryRenderer,
+            channels,
         };
-        if (!expand()) {
-            new MutationObserver((_, observer) => {
-                if (expand() || !on('expandSubscriptions')) observer.disconnect();
-            }).observe(document, { childList: true, subtree: true });
+    }
+
+    function element(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text) node.textContent = text;
+        return node;
+    }
+
+    function icon(paths) {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('aria-hidden', 'true');
+        for (const d of paths) {
+            const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            path.setAttribute('d', d);
+            svg.append(path);
+        }
+        return svg;
+    }
+
+    function avatar(entry) {
+        const img = element('img');
+        img.alt = '';
+        img.loading = 'lazy';
+        const url = entry.thumbnail?.thumbnails?.[0]?.url;
+        if (url) img.src = url;
+        return img;
+    }
+
+    function link(entry, picture) {
+        const a = element('a');
+        const name = nameOf(entry);
+        a.href = urlOf(entry);
+        a.title = name;
+        a.append(picture, element('span', 'jc-name', name));
+        a.addEventListener('click', (event) => {
+            const app = document.querySelector('ytd-app');
+            if (!app || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            app.dispatchEvent(new page.CustomEvent('yt-navigate', {
+                bubbles: true,
+                composed: true,
+                detail: { endpoint: entry.navigationEndpoint },
+            }));
+        });
+        return a;
+    }
+
+    function channelLink(entry) {
+        const a = link(entry, avatar(entry));
+        if (entry.badges?.liveBroadcasting) {
+            a.append(element('span', 'jc-live', 'Live'));
+        } else if (entry.presentationStyle === 'GUIDE_ENTRY_PRESENTATION_STYLE_NEW_CONTENT') {
+            a.append(element('span', 'jc-sr', 'New videos'), element('span', 'jc-new'));
+        }
+        return a;
+    }
+
+    function list(links, label) {
+        const ul = element('ul');
+        if (label) ul.setAttribute('aria-label', label);
+        ul.append(...links.map((a) => {
+            const li = element('li');
+            li.append(a);
+            return li;
+        }));
+        return ul;
+    }
+
+    function buildSidebar(data) {
+        const nav = element('nav');
+        nav.id = 'jc-sidebar';
+        nav.setAttribute('aria-label', 'Sidebar');
+        const top = [link(data.you, icon(ICONS.you))];
+        if (data.history) top.push(link(data.history, icon(ICONS.history)));
+        const subscriptions = element('div', 'jc-subscriptions');
+        subscriptions.append(
+            link(data.subscriptions, icon(ICONS.subscriptions)),
+            list(data.channels.map(channelLink), 'Subscriptions'),
+        );
+        nav.append(list(top), subscriptions);
+        return nav;
+    }
+
+    function markCurrent(nav) {
+        const path = decodeURIComponent(location.pathname);
+        for (const a of nav.querySelectorAll('a')) {
+            const target = decodeURIComponent(a.pathname);
+            const current = path === target || path.startsWith(`${target}/`);
+            if (current) a.setAttribute('aria-current', 'page');
+            else a.removeAttribute('aria-current');
         }
     }
-    if (on('expandSubscriptions')) expandSubscriptions();
+
+    // What the sidebar shows, to rebuild it only when that changes.
+    const signature = (data) => JSON.stringify([data.you, data.history, ...data.channels].map((entry) => entry &&
+        [urlOf(entry), nameOf(entry), entry.presentationStyle, entry.badges?.liveBroadcasting]));
+    let shown = '';
+
+    // Returns true when there's nothing left to wait for.
+    function renderSidebar() {
+        const guide = page.document.querySelector('ytd-guide-renderer');
+        let nav = document.getElementById('jc-sidebar');
+        if (!on('customSidebar')) {
+            nav?.remove();
+            guide?.removeAttribute('jc-sidebar');
+            return true;
+        }
+        const data = readGuide(guide);
+        if (!data) return false;
+        const next = signature(data);
+        if (!nav || !guide.contains(nav) || next !== shown) {
+            nav?.remove();
+            nav = buildSidebar(data);
+            guide.prepend(nav);
+            guide.setAttribute('jc-sidebar', '');
+            shown = next;
+        }
+        markCurrent(nav);
+        return true;
+    }
+
+    // YouTube only creates its sidebar when it's first shown, which on the
+    // watch page is when the menu button is clicked.
+    let waiting = null;
+    function updateSidebar() {
+        if (renderSidebar()) {
+            waiting?.disconnect();
+            waiting = null;
+        } else if (!waiting) {
+            waiting = new MutationObserver(updateSidebar);
+            waiting.observe(document, { childList: true, subtree: true });
+        }
+    }
+    updateSidebar();
+    document.addEventListener('yt-navigate-finish', updateSidebar);
 })();

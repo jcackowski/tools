@@ -11,7 +11,7 @@ Scripts that add features to websites or fix things on them. Each one has its ow
 | [Pinterest Declutter](pinterest-declutter/) | pinterest.com | Removes promoted pins and shopping pins from feeds and search, and hides the sign-up prompts shown when logged out. |
 | [Pinterest Video Downloader](pinterest-video-downloader/) | pinterest.com | Adds Download video to the right-click menu on videos, saving them with sound. |
 | [Reddit Video Downloader](reddit-video-downloader/) | reddit.com | Adds Download video to the right-click menu on Reddit-hosted videos, saving them with sound, on old and new Reddit. |
-| [YouTube Declutter](youtube-declutter/) | youtube.com | Hides unused sidebar sections, banners and shelves, expands the subscriptions list, and opens Shorts in the normal player. |
+| [YouTube Declutter](youtube-declutter/) | youtube.com | Replaces the sidebar with You, History and your subscriptions, and hides topic chips, channel banners, the Create button and Playables. |
 | [YouTube yt-dlp Download](youtube-yt-dlp-download/) | youtube.com | Adds Download with yt-dlp to the right-click menu on videos, handing the video to yt-dlp on your PC. Windows only. |
 
 ## Install
