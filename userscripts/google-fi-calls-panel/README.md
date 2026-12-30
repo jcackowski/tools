@@ -3,8 +3,9 @@
 Google Fi splits texting and calling across two sites. This puts them back in one tab, by adding Fi's web calls and voicemail to [Google Messages for web](https://messages.google.com/web/conversations) as a panel on the right.
 
 - **Calls button:** the phone button at the top right shows or hides the panel. A green dot marks a call in progress, so you can hide the panel while you talk.
+- **Calls menu and audio settings:** while the panel is open, these buttons sit beside the calls button. They replace the calls page's own header, which is hidden.
 - **Calling from a conversation:** Messages' own call button opens in the panel instead of a new tab. Google asks you to confirm before it calls. **Call** and **Voicemail** in the Messages menu open there too.
-- **Incoming calls:** the panel opens by itself when a call comes in.
+- **Incoming calls:** the panel opens by itself when a call comes in, and the tab's title shows who is calling.
 - **Resizing:** drag the panel's left edge, or double-click it to switch between normal and wide. With the keyboard, focus the edge and use the left and right arrow keys, Home and End.
 
 ## Install
@@ -30,6 +31,9 @@ The `CONFIG` object at the top of the script sets the sizes, in pixels:
 
 - These are Google's two sites side by side. Calls and texts aren't merged into one history.
 - The panel is hidden on Messages' settings and pairing pages, unless a call is in progress.
+- Ringing and desktop notifications are Google's own settings. Open the calls menu, then **Settings**, and turn on **Ring for incoming calls** and **Incoming calls**.
+- Google allows web calls in one tab at a time. If the panel asks **Make & receive calls from the web here?**, choose **Use here**.
+- Declining a call in the panel stops it ringing there, but not on your phone.
 - Reloading or closing the Messages tab ends a call.
 - If the calls page can't be shown, for example because you're signed out, the panel has a link to open it in a new tab.
 

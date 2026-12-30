@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Google Fi Calls Panel
 // @namespace    github.com/jcackowski/tools
-// @version      0.1.0
+// @version      0.2.0
 // @description  Adds Google Fi's web calls and voicemail to Google Messages as a side panel, so texts and calls share one tab.
 // @author       Jay Cackowski
 // @homepageURL  https://github.com/jcackowski/tools
@@ -31,7 +31,11 @@
  *   URLs to the panel. The call button puts the number in the URL hash, and
  *   the calls page asks before calling it.
  * - The calls page adds an element for an incoming call and another for a call
- *   in progress, and removes them afterwards. An incoming call opens the panel.
+ *   in progress, and removes them afterwards. An incoming call opens the panel
+ *   and puts the calls page's title, which names the caller, on the tab.
+ * - The calls page's header is hidden, and its menu and audio settings buttons
+ *   are replaced by ones in the Messages header that click the originals. If
+ *   the originals can't be found, the header stays.
  * - The calls page has its own warning against closing the tab during a call,
  *   which also works from inside the iframe.
  */
@@ -55,7 +59,14 @@
     const IN_CALL = 'mw-voip-in-call-panel';
     const CONVERSATIONS_PATH = /^\/web\/(?:u\/\d+\/)?conversations(?:\/|$)/;
     const CALLS_PATH = /^\/fiwebcalls(?:\/|$)/;
+    // The buttons in the calls page's header, and what each one opens.
+    const CALLS_MENU = 'mw-fi-branded-header .menu button';
+    const CALLS_MENU_POPUP = 'mw-fi-nav-drawer nav';
+    const CALLS_AUDIO = 'mw-fi-branded-header .right-aligned > button';
+    const CALLS_AUDIO_POPUP = '.call-audio-controls-container';
     const PHONE_ICON = 'M20.01 15.38c-1.23 0-2.42-.2-3.53-.56a.977.977 0 0 0-1.01.24l-1.57 1.97c-2.83-1.35-5.48-3.9-6.89-6.83l1.95-1.66c.27-.28.35-.67.24-1.02-.37-1.11-.56-2.3-.56-3.53 0-.54-.45-.99-.99-.99H4.19C3.65 3 3 3.24 3 3.99 3 13.28 10.73 21 20.01 21c.71 0 .99-.63.99-1.18v-3.45c0-.54-.45-.99-.99-.99z';
+    const MENU_ICON = 'M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z';
+    const AUDIO_ICON = 'M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z';
 
     // Messages marks its dark theme with a class on <body>.
     // Its layers go up to 102 for a conversation and 105 for its menu.
@@ -95,18 +106,27 @@
         .gfcp-notice a { color: var(--gfcp-accent); }
         .gfcp-notice a:focus-visible { outline: 2px solid var(--gfcp-accent); outline-offset: 2px; }
         .gfcp-panel [hidden] { display: none; }
-        .gfcp-toggle {
+        .gfcp-button {
             position: relative; flex: none; display: grid; place-items: center;
-            width: 40px; height: 40px; margin: 0 8px; padding: 0; border: 0; border-radius: 50%;
+            width: 40px; height: 40px; margin: 0 4px; padding: 0; border: 0; border-radius: 50%;
             background: transparent; color: var(--gfcp-icon); cursor: pointer;
         }
-        .gfcp-toggle:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
-        .gfcp-toggle[aria-expanded="true"] { background: var(--gfcp-selected); color: var(--gfcp-on-selected); }
-        .gfcp-toggle:focus-visible { outline: 2px solid var(--gfcp-accent); outline-offset: 2px; }
-        .gfcp-toggle svg { width: 24px; height: 24px; fill: currentColor; }
-        .gfcp-toggle[data-live]::after {
+        .gfcp-button:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+        .gfcp-button[aria-expanded="true"] { background: var(--gfcp-selected); color: var(--gfcp-on-selected); }
+        .gfcp-button:focus-visible { outline: 2px solid var(--gfcp-accent); outline-offset: 2px; }
+        .gfcp-button svg { width: 24px; height: 24px; fill: currentColor; }
+        .gfcp-button[data-live]::after {
             content: ""; position: absolute; top: 2px; right: 2px; width: 10px; height: 10px;
             border: 2px solid var(--gfcp-surface); border-radius: 50%; background: var(--gfcp-live);
+        }
+        .gfcp-button[hidden] { display: none; }
+    `;
+
+    // Added to the calls page. The header's own menu drawer sits beside it in
+    // the same parent, and the audio settings open below their hidden button.
+    const FRAME_CSS = `
+        .gfcp-no-header mw-fi-branded-header {
+            position: absolute; inset: 0 0 auto; height: 0; overflow: hidden; visibility: hidden;
         }
     `;
 
@@ -116,6 +136,7 @@
     let width = GM_getValue('width', CONFIG.defaultWidth);
     let ringing = false;
     let live = false; // ringing or in a call
+    let canMoveButtons = false; // the calls page has the buttons to stand in for
 
     const setOpen = (value, { remember = true } = {}) => {
         open = value;
@@ -192,20 +213,48 @@
         frame.hidden = !view;
         notice.hidden = Boolean(view);
         if (view) {
-            new view.MutationObserver(updateCall).observe(view.document.body, { childList: true, subtree: true });
+            const style = view.document.createElement('style');
+            style.textContent = FRAME_CSS;
+            view.document.head.append(style);
+            new view.MutationObserver(updateFromFrame).observe(view.document, { childList: true, subtree: true });
         }
-        updateCall();
+        updateFromFrame();
     };
 
-    const updateCall = () => {
+    const updateFromFrame = () => {
         const calls = callsWindow()?.document;
+        const couldMoveButtons = canMoveButtons;
+        canMoveButtons = Boolean(calls?.querySelector(CALLS_MENU) && calls.querySelector(CALLS_AUDIO));
+        calls?.documentElement.classList.toggle('gfcp-no-header', canMoveButtons);
+
         const wasRinging = ringing;
         const wasLive = live;
         ringing = Boolean(calls?.querySelector(INCOMING));
         live = ringing || Boolean(calls?.querySelector(IN_CALL));
         // Not remembered, so a call doesn't change how the next visit starts.
         if (ringing && !wasRinging && !open) setOpen(true, { remember: false });
-        else if (live !== wasLive) update();
+        else if (live !== wasLive || canMoveButtons !== couldMoveButtons) update();
+        updateTitle();
+    };
+
+    // ---- Tab title ----
+
+    let ownTitle = null; // Messages' title, while the calls page's is shown
+    let shownTitle = null;
+
+    const updateTitle = () => {
+        if (ringing) {
+            const callTitle = callsWindow()?.document.title;
+            if (!callTitle || document.title === callTitle) return;
+            // Messages can change its title during the ring, so keep the latest.
+            if (document.title !== shownTitle) ownTitle = document.title;
+            shownTitle = callTitle;
+            document.title = callTitle;
+        } else if (ownTitle !== null) {
+            if (document.title === shownTitle) document.title = ownTitle;
+            ownTitle = null;
+            shownTitle = null;
+        }
     };
 
     // ---- Size ----
@@ -275,24 +324,51 @@
         });
     }
 
-    // ---- Button in the Messages header ----
+    // ---- Buttons in the Messages header ----
 
-    const createToggle = () => {
+    const createButton = (iconPath, onClick) => {
         const button = document.createElement('button');
         button.type = 'button';
-        button.className = 'gfcp-toggle';
+        button.className = 'gfcp-button';
         const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         icon.setAttribute('viewBox', '0 0 24 24');
         icon.setAttribute('aria-hidden', 'true');
         const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        path.setAttribute('d', PHONE_ICON);
+        path.setAttribute('d', iconPath);
         icon.append(path);
         button.append(icon);
-        button.setAttribute('aria-controls', 'gfcp-panel');
-        button.addEventListener('click', () => setOpen(!open));
+        button.addEventListener('click', onClick);
         return button;
     };
-    const toggle = createToggle();
+
+    const toggle = createButton(PHONE_ICON, () => setOpen(!open));
+    toggle.setAttribute('aria-controls', 'gfcp-panel');
+
+    const createStandIn = (iconPath, label, selector, popup) => {
+        const button = createButton(iconPath, () => {
+            const view = callsWindow();
+            if (!view) return;
+            const calls = view.document;
+            const wasOpen = Boolean(calls.querySelector(popup));
+            // The calls page closes both on Escape, but not on a click out here.
+            if (calls.querySelector(`${CALLS_MENU_POPUP}, ${CALLS_AUDIO_POPUP}`)) {
+                calls.body.dispatchEvent(new view.KeyboardEvent('keydown', {
+                    key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true,
+                }));
+            }
+            if (wasOpen) return;
+            frame.focus();
+            calls.querySelector(selector)?.click();
+        });
+        button.title = label;
+        button.setAttribute('aria-label', label);
+        return button;
+    };
+    const standIns = [
+        createStandIn(MENU_ICON, 'Calls menu', CALLS_MENU, CALLS_MENU_POPUP),
+        createStandIn(AUDIO_ICON, 'Call audio settings', CALLS_AUDIO, CALLS_AUDIO_POPUP),
+    ];
+    const headerButtons = [...standIns, toggle];
 
     const setAttribute = (element, name, value) => {
         if (element.getAttribute(name) !== value) element.setAttribute(name, value);
@@ -313,10 +389,11 @@
         const header = document.querySelector('mw-branded-header');
         const account = header?.querySelector('mw-accountswitcher');
         if (!available || !account) {
-            toggle.remove();
-        } else if (toggle.nextElementSibling !== account) {
-            account.before(toggle);
+            for (const button of headerButtons) button.remove();
+        } else if (toggle.nextElementSibling !== account || standIns.some((button) => !button.isConnected)) {
+            account.before(...headerButtons);
         }
+        for (const button of standIns) button.hidden = !(shown && canMoveButtons);
         if (header) {
             const top = `${Math.round(header.getBoundingClientRect().bottom)}px`;
             if (panel.style.getPropertyValue('--gfcp-top') !== top) panel.style.setProperty('--gfcp-top', top);
@@ -362,6 +439,7 @@
     style.textContent = CSS;
     document.head.append(style);
     new MutationObserver(update).observe(document.body, { childList: true, subtree: true });
+    new MutationObserver(updateTitle).observe(document.head, { childList: true, subtree: true, characterData: true });
     addEventListener('resize', () => {
         if (!panel) return;
         updateSize();
