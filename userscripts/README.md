@@ -6,6 +6,7 @@ Scripts that add features to websites or fix things on them. Each one has its ow
 |---|---|---|
 | [Facebook Declutter](facebook-declutter/) | facebook.com | Collapses sponsored posts and posts from Pages you don't follow in the feed to a thin bar you can click to show the post. |
 | [Facebook yt-dlp Download](facebook-yt-dlp-download/) | facebook.com | Adds Download with yt-dlp to the right-click menu on videos, handing the video to yt-dlp on your PC. Windows only. |
+| [Google Fi Calls Panel](google-fi-calls-panel/) | messages.google.com | Adds Google Fi's web calls and voicemail to Google Messages as a side panel, so texts and calls share one tab. |
 | [Google Voice Mute Callers](google-voice-mute-callers/) | voice.google.com | Silences the ring for callers you choose, with a Mute button on each caller and a Muted label in the call list. |
 | [Kroger Improvements](kroger-improvements/) | kroger.com | Speeds up the site by stopping analytics, survey and monitoring scripts, and hides sponsored ads and products. |
 | [Pinterest Declutter](pinterest-declutter/) | pinterest.com | Removes promoted pins and shopping pins from feeds and search, and hides the sign-up prompts shown when logged out. |
