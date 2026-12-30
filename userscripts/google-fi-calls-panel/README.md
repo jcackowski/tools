@@ -2,6 +2,8 @@
 
 Google Fi splits texting and calling across two sites. This puts them back in one tab, by adding Fi's web calls and voicemail to [Google Messages for web](https://messages.google.com/web/conversations) as a panel on the right.
 
+![Google Messages with a conversation open and a list of recent calls in a panel on the right](screenshot.png)
+
 - **Calls button:** the phone button at the top right shows or hides the panel. A green dot marks a call in progress, so you can hide the panel while you talk.
 - **Calls menu and audio settings:** while the panel is open, these buttons sit beside the calls button. They replace the calls page's own header, which is hidden.
 - **Calling from a conversation:** Messages' own call button opens in the panel instead of a new tab. Google asks you to confirm before it calls. **Call** and **Voicemail** in the Messages menu open there too.
